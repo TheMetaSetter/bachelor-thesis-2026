@@ -116,21 +116,27 @@ def evaluate_epoch(method, validation: dict, config: dict, *, stage: str) -> dic
         _validation_records(method, calibration, config, options),
         settings["offline_threshold_quantile"],
     )
+    held_out_scores = [
+        record["raw_scores"].ravel()
+        for record, _ in _validation_records(method, held_out, config, options)
+    ]
+    count = sum(len(values) for values in held_out_scores)
+    held_out_mse = (
+        sum(float(values.sum()) for values in held_out_scores) / count
+        if count
+        else None
+    )
     fpr, reason = None, "no_eligible_calibration_scores"
     if threshold is not None:
-        predictions = [
-            record["raw_scores"].ravel() > threshold
-            for record, _ in _validation_records(method, held_out, config, options)
-        ]
-        count = sum(len(values) for values in predictions)
         if count:
-            fpr = sum(int(values.sum()) for values in predictions) / count
+            fpr = sum(int((values > threshold).sum()) for values in held_out_scores) / count
         reason = None if count else "no_held_out_scores"
     synthetic = synthetic_records(method, held_out, config, space)
     return {
         "score_space": space,
         "threshold": threshold,
         "held_out_fpr": fpr,
+        "held_out_mse": held_out_mse,
         "reason": reason,
         "synthetic_metrics": _synthetic_metrics(synthetic, settings, threshold),
     }

@@ -323,13 +323,13 @@ def test_epoch_monitor_splits_before_it_builds_windows(offline, monkeypatch):
     result = evaluate_epoch(method, split, config, stage="stage_a")
     assert result["threshold"] == pytest.approx(3.75)
     assert result["held_out_fpr"] == pytest.approx(8 / 10)
+    assert result["held_out_mse"] == pytest.approx(6.5)
     assert result["synthetic_metrics"]["fpr"] == pytest.approx(7 / 9)
     assert result["synthetic_metrics"]["segment_mean_affiliation_f1"] is not None
     assert result["score_space"] == "raw_input"
-    assert (
-        evaluate_epoch(method, split, config, stage="stage_b")["score_space"]
-        == "latent"
-    )
+    stage_b_result = evaluate_epoch(method, split, config, stage="stage_b")
+    assert stage_b_result["score_space"] == "latent"
+    assert stage_b_result["held_out_mse"] == pytest.approx(6.5)
     np.testing.assert_array_equal(split["labels"], labels)
     assert all(mask.sum() == 1 and mask[0, 1] for mask in masks)
 
@@ -342,6 +342,8 @@ def test_epoch_monitor_splits_before_it_builds_windows(offline, monkeypatch):
             method, split | {"timestamps": timestamps}, config, stage="stage_a"
         )
         assert result["held_out_fpr"] is None
+        if reason == "no_held_out_scores":
+            assert result["held_out_mse"] is None
         assert result["reason"] == reason
 
 

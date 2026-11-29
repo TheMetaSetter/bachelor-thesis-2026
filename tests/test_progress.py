@@ -87,3 +87,22 @@ def test_narrow_terminal_keeps_all_epoch_statistics(monkeypatch):
             stats={"train reconstruction": 0.25, "val classification": 0.5},
         )
     assert "train reconstruction=0.25 val classification=0.5" in terminal.getvalue()
+
+
+def test_epoch_stats_includes_held_out_mse():
+    from src import progress
+
+    stats = progress.epoch_stats(
+        {
+            "monitor": {
+                "score_space": "raw_input",
+                "held_out_fpr": 0.05,
+                "held_out_mse": 0.125,
+                "synthetic_metrics": {"recall": 0.75},
+            }
+        }
+    )
+    assert stats["space"] == "raw_input"
+    assert stats["FPR"] == 0.05
+    assert stats["MSE"] == 0.125
+    assert stats["syn recall"] == 0.75

@@ -16,6 +16,7 @@ metrics:
 - segment_mean_vus_roc
 - segment_mean_affiliation_f1
 - fpr
+- recall
 vus_max_buffer_size: 20
 vus_num_thresholds: 200
 fpr_budgets:

@@ -80,6 +80,8 @@ def epoch_stats(record):
     stats = {}
     if monitor := record.get("monitor"):
         stats.update(space=monitor["score_space"], FPR=monitor["held_out_fpr"])
+        if "held_out_mse" in monitor:
+            stats["MSE"] = monitor["held_out_mse"]
         stats.update(
             {
                 f"syn {name}": value
