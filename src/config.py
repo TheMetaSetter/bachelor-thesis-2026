@@ -62,7 +62,7 @@ _CELL_REQUIRED = set(
 )
 _CELL_OPTIONAL = set(
     "encoder experiment_id run_id output_dir offline_parent_dir required_offline_variant limits "
-    "wandb_logging kaggle_backup execution_mode".split()
+    "wandb_logging wandb_project kaggle_backup execution_mode".split()
 )
 _DATA_REQUIRED = set(
     "dataset prepared_root window_size train_stride validation_stride test_stride online_stride "
@@ -146,6 +146,8 @@ def _validate_cell(cell):
     for field in ("wandb_logging", "kaggle_backup"):
         if field in cell and type(cell[field]) is not bool:
             raise ValueError(f"{field}: expected a boolean")
+    if "wandb_project" in cell:
+        _text(cell["wandb_project"], "wandb_project")
     limits = cell.get("limits", {})
     counts = set(
         "max_train_windows max_validation_windows max_test_windows max_online_steps".split()

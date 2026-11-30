@@ -333,9 +333,7 @@ def test_set_remote_flag(cli, field):
         assert yaml.safe_load(path.read_text())[field] is expected
 
 
-def test_dotenv_loads_missing_values_and_keeps_shell_precedence(
-    cli, monkeypatch
-):
+def test_dotenv_loads_missing_values_and_keeps_shell_precedence(cli, monkeypatch):
     import os
 
     module, root = cli

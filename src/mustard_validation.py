@@ -129,7 +129,10 @@ def evaluate_epoch(method, validation: dict, config: dict, *, stage: str) -> dic
     fpr, reason = None, "no_eligible_calibration_scores"
     if threshold is not None:
         if count:
-            fpr = sum(int((values > threshold).sum()) for values in held_out_scores) / count
+            fpr = (
+                sum(int((values > threshold).sum()) for values in held_out_scores)
+                / count
+            )
         reason = None if count else "no_held_out_scores"
     synthetic = synthetic_records(method, held_out, config, space)
     return {

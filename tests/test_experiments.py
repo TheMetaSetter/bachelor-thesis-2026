@@ -219,6 +219,34 @@ def test_resume_uses_saved_configs_and_skips_successful_runs(experiments, monkey
     assert sum(event[1] == 5 for event in events) == 1
 
 
+def test_experiment_routes_wandb_to_configured_project(experiments, monkeypatch):
+    module, project = experiments
+    path = project / "configs/experiments/smd_mustard.yaml"
+    definition = load_yaml(path) | {"wandb_project": "mustard", "kaggle_backup": False}
+    definition["cells"] = definition["cells"][:1]
+    path.write_text(yaml.safe_dump(definition))
+    start_projects = []
+
+    def log(event, *, session=None):
+        if event["kind"] == "start":
+            start_projects.append(event["project"])
+            return object()
+        return None
+
+    def backup(*_):
+        pytest.fail("disabled Kaggle backup was called")
+
+    def run(config, *, resume=None):
+        return {"status": "successful", "run_id": config["run_id"]}
+
+    monkeypatch.setattr(module, "run_offline", run)
+    monkeypatch.setattr(module, "log_wandb", log)
+    monkeypatch.setattr(module, "backup_kaggle", backup)
+    result = module.run_experiment(path, project_root=project)
+    assert result[0]["status"] == "successful"
+    assert start_projects == ["mustard"]
+
+
 @pytest.mark.parametrize(
     "smoke, enabled", [(False, False), (True, True), (False, True)]
 )

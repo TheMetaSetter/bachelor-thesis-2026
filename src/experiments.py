@@ -37,7 +37,7 @@ _REPORTS = [
 ]
 _FIELDS = set(
     "experiment_id datasets methods cells random_seeds encoder device reporting_profiles "
-    "wandb_logging kaggle_backup".split()
+    "wandb_logging wandb_project kaggle_backup".split()
 )
 _FLAGS = {"wandb_logging", "kaggle_backup"}
 _DIMENSIONS = ("dataset", "entity", "method_name", "variant", "seed")
@@ -247,6 +247,7 @@ def _cell_config(definition, cell, project, seed, smoke):
         "output_dir",
         "offline_parent_dir",
         "execution_mode",
+        "wandb_project",
         *_FLAGS,
     ):
         if key in cell:
@@ -262,6 +263,8 @@ def _cell_config(definition, cell, project, seed, smoke):
         execution_mode="smoke" if smoke else "normal",
         **{key: definition.get(key, False) and not smoke for key in _FLAGS},
     )
+    if "wandb_project" in definition:
+        fields["wandb_project"] = definition["wandb_project"]
     if method in _CNN_METHODS:
         fields["encoder"] = definition.get("encoder", _ENCODER)
     if smoke:
@@ -444,6 +447,8 @@ def _call_runner(config, *, resume=None, progress_factory=None):
     session, provider = None, None
     if enabled:
         try:
+            if "wandb_project" in config:
+                event["project"] = config["wandb_project"]
             session = log_wandb(event | {"kind": "start"})
         except RuntimeError:
             provider = {"status": "failed", "reason": "W&B start failed"}
