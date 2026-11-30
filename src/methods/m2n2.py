@@ -14,6 +14,7 @@ from ..method_runtime import (
     fit_neural_stages,
     require_no_labels,
     to_device_tensor,
+    weighted_loss_total,
 )
 from ..prepared_data import iter_batches
 
@@ -93,13 +94,14 @@ class M2N2:
                 "M2N2 needs a fitted training threshold and online optimizer"
             )
         x = to_device_tensor(batch["x"], self.device)
-        recorded = torch.as_tensor(context["recorded_scores"], device=self.device)
+        recorded = torch.as_tensor(context["recorded_scores"], device="cpu")
         if recorded.shape != x.shape[:2] or not torch.isfinite(recorded).all():
             raise ValueError("M2N2 update requires aligned and finite raw scores")
         normal = recorded < self.adaptation_threshold
         count = int(normal.sum())
         if not count:
             return {"did_update": False, "loss": None, "normal_count": 0}
+        normal = normal.to(x.device)
         settings = self.config["method"]["update"]
         self.network.eval()
         for _ in range(settings["steps"]):
@@ -147,7 +149,8 @@ class M2N2:
     def _epoch(self, split: dict, optimizer=None) -> float:
         self.network.train(optimizer is not None)
         data = self.config["data"] | {"limits": self.config.get("limits", {})}
-        total = count = 0
+        losses = []
+        count = 0
         for batch in iter_batches(
             split, data, phase="offline", seed=self.config["seed"]
         ):
@@ -165,9 +168,9 @@ class M2N2:
                             self.network.parameters(), clip, error_if_nonfinite=True
                         )
                     optimizer.step()
-            total += float(loss.detach()) * len(x)
+            losses.append((loss.detach(), len(x)))
             count += len(x)
-        return total / count
+        return weighted_loss_total(losses) / count
 
     @torch.no_grad()
     def _fit_threshold(self, train: dict) -> None:

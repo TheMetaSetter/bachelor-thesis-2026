@@ -17,7 +17,9 @@ from ..method_runtime import (
     eligible_validation_batches,
     fit_neural_stages,
     require_no_labels,
+    host_arrays,
     to_device_tensor,
+    weighted_loss_total,
 )
 from ..prepared_data import iter_batches
 from .augmentation import augment
@@ -100,9 +102,13 @@ class RedLamp:
         self.network.eval()
         tensor = to_device_tensor(x, self.device)
         reconstruction, logits = self._forward(tensor)
-        return (reconstruction - tensor).square().mean(
-            dim=(1, 2)
-        ).cpu().numpy(), logits.softmax(-1).cpu().numpy()
+        arrays = host_arrays(
+            {
+                "error": (reconstruction - tensor).square().mean(dim=(1, 2)),
+                "probabilities": logits.softmax(-1),
+            }
+        )
+        return arrays["error"], arrays["probabilities"]
 
     def _fit_score_calibration(
         self, reconstruction: np.ndarray, probabilities: np.ndarray
@@ -185,7 +191,8 @@ class RedLamp:
         )
         offset = self.class_rotation_offset if training else 0
         data = self.config["data"] | {"limits": self.config.get("limits", {})}
-        loss_total, count, skipped = 0.0, 0, 0
+        losses = []
+        count, skipped = 0, 0
         for batch in iter_batches(
             split, data, phase="offline", seed=self.config["seed"]
         ):
@@ -197,6 +204,7 @@ class RedLamp:
                 x,
                 self.config["synthetic"] | {"class_rotation_offset": offset},
                 generator=rng,
+                include_metadata=False,
             )
             offset = supervision["class_rotation_offset"]
             with torch.set_grad_enabled(training):
@@ -212,13 +220,16 @@ class RedLamp:
                             self.network.parameters(), clip, error_if_nonfinite=True
                         )
                     optimizer.step()
-            loss_total += float(loss.detach()) * len(x)
+            losses.append((loss.detach(), len(x)))
             count += len(x)
         if training:
             self.class_rotation_offset = offset
         if not count:
             raise ValueError("RedLamp: no eligible loss batches")
-        return {"total_loss": loss_total / count, "skipped_windows": skipped}
+        return {
+            "total_loss": weighted_loss_total(losses) / count,
+            "skipped_windows": skipped,
+        }
 
     def _calibrate_validation(self, validation: dict) -> None:
         pairs = [

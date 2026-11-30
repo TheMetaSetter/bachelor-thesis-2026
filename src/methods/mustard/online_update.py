@@ -32,13 +32,14 @@ def _verified_entries(method, entries):
                 method.memory["continuous"],
                 topk=method.parameters_config["verification"]["signature_top_k"],
             )
-        windows.append((entry["window_start"], entry["window_end"], signatures))
-        records.append((entry, signatures, anomalies))
+        host_signatures = signatures.cpu()
+        windows.append((entry["window_start"], entry["window_end"], host_signatures))
+        records.append((entry, signatures, host_signatures, anomalies))
     recurrent = find_recurrent_signatures(windows)
-    for entry, signatures, anomalies in records:
+    for entry, signatures, host_signatures, anomalies in records:
         yield (
             entry,
-            build_pnn_token_mask(signatures, recurrent, anomalies),
+            build_pnn_token_mask(host_signatures, recurrent, anomalies),
             signatures,
             anomalies,
         )

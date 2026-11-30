@@ -33,7 +33,9 @@ def compute_loss(
     """Return the loss and each term that is defined for this batch."""
     mask = targets["synthetic_anomaly_mask"].bool()
     errors = (outputs["reconstruction"] - targets["x"]).square().mean(dim=-1)
-    reconstruction = errors[~mask].mean() if (~mask).any() else errors.mean()
+    clean_count = (~mask).sum()
+    clean_mean = errors.masked_fill(mask, 0).sum() / clean_count.clamp_min(1)
+    reconstruction = torch.where(clean_count > 0, clean_mean, errors.mean())
     classification = corrected_cross_entropy(
         outputs["logits"],
         targets["classification_labels"],

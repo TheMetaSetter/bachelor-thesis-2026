@@ -17,7 +17,9 @@ from ...method_runtime import (
     fit_neural_stages,
     require_no_labels,
     resolve_source_parameters,
+    host_arrays,
     to_device_tensor,
+    weighted_loss_total,
 )
 from ...prepared_data import iter_batches
 from ..augmentation import augment
@@ -237,25 +239,41 @@ class Mustard:
         else:
             samples = torch.stack([item["reconstruction"] for item in passes], dim=1)
             errors = point_errors(window, samples, space, self.config.get("scaler"))
-        result = build_score_record(
-            batch, errors.mean(dim=1).cpu().numpy(), score_kind="window"
+        auxiliary = (
+            self._triage_scores(window, passes) if self.variant in {"A1", "A2"} else {}
         )
-        if self.variant in {"A1", "A2"}:
-            result["auxiliary"] = self._triage_scores(window, passes)
         fields = (
             evaluation.get("uncertainty_fields")
             if uncertainty_fields is None
             else uncertainty_fields
         )
+        uncertainty_values = (
+            self._uncertainty(passes, errors, fields, as_tensors=True) if fields else {}
+        )
+        arrays = host_arrays(
+            {"raw_scores": errors.mean(dim=1), **auxiliary, **uncertainty_values}
+        )
+        result = build_score_record(batch, arrays["raw_scores"], score_kind="window")
+        if auxiliary:
+            result["auxiliary"] = {name: arrays[name] for name in auxiliary}
         if fields:
-            result["uncertainty"] = self._uncertainty(passes, errors, fields)
+            result["uncertainty"] = {name: arrays[name] for name in uncertainty_values}
         return result
 
     def _uncertainty(
-        self, passes: list[dict], errors: torch.Tensor, requested: list[str]
+        self,
+        passes: list[dict],
+        errors: torch.Tensor,
+        requested: list[str],
+        *,
+        as_tensors: bool = False,
     ) -> dict:
         return uncertainty(
-            passes, errors, requested, self.source_parameters["variance_correction"]
+            passes,
+            errors,
+            requested,
+            self.source_parameters["variance_correction"],
+            as_tensors=as_tensors,
         )
 
     def _triage_scores(self, window: torch.Tensor, passes: list[dict]) -> dict:
@@ -264,8 +282,8 @@ class Mustard:
         features = F.normalize(passes[0]["projected"], dim=-1)
         distance = 1 - features @ F.normalize(self.memory["continuous"], dim=-1).T
         return {
-            "input_window_score": raw.mean(dim=(1, 2)).cpu().numpy(),
-            "latent_window_score": distance.amin(dim=-1).mean(dim=-1).cpu().numpy(),
+            "input_window_score": raw.mean(dim=(1, 2)),
+            "latent_window_score": distance.amin(dim=-1).mean(dim=-1),
         }
 
     def update(self, batch: dict, context: dict) -> dict:
@@ -292,6 +310,7 @@ class Mustard:
             clean,
             self.config["synthetic"] | {"class_rotation_offset": offset},
             generator=rng,
+            include_metadata=False,
         )
         return clean, altered, labels
 
@@ -351,16 +370,16 @@ class Mustard:
             self.rng if fitting else torch.Generator().manual_seed(self.config["seed"])
         )
         offset = self.class_rotation_offset if fitting else 0
-        total, count, batches, unavailable = 0.0, 0, 0, 0
-        term_totals, term_counts = defaultdict(float), defaultdict(int)
+        count, batches, unavailable = 0, 0, 0
+        collected = defaultdict(list)
+        term_counts = defaultdict(int)
         for batch in self._batches(split):
             clean, altered, targets = self._augment(batch, rng, offset)
             offset = targets["class_rotation_offset"]
             losses = self._batch_loss(clean, altered, targets, settings, fitting)
-            total += float(losses["total"].detach()) * len(clean)
             for name, loss in losses.items():
+                collected[name].append((loss.detach(), len(clean)))
                 if name != "total":
-                    term_totals[name] += float(loss.detach()) * len(clean)
                     term_counts[name] += len(clean)
             count, batches = count + len(clean), batches + 1
             if (
@@ -373,10 +392,12 @@ class Mustard:
             self.class_rotation_offset = offset
         if not count:
             raise ValueError("MUSTARD epoch requires at least one window")
+        total = weighted_loss_total(collected.pop("total"))
         return {
             "total_loss": total / count,
             "loss_terms": {
-                name: value / term_counts[name] for name, value in term_totals.items()
+                name: weighted_loss_total(values) / term_counts[name]
+                for name, values in collected.items()
             },
             "loss_term_counts": dict(term_counts),
             "batch_count": batches,

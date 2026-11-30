@@ -13,6 +13,7 @@ from ..method_runtime import (
     fit_neural_stages,
     require_no_labels,
     to_device_tensor,
+    weighted_loss_total,
 )
 from ..prepared_data import iter_batches
 
@@ -119,7 +120,8 @@ class Moment:
         if optimizer is not None:
             self.model.head.train()
         data = self.config["data"] | {"limits": self.config.get("limits", {})}
-        total = count = 0
+        losses = []
+        count = 0
         for batch in iter_batches(
             split, data, phase="offline", seed=self.config["seed"]
         ):
@@ -137,9 +139,9 @@ class Moment:
                             self.model.head.parameters(), clip, error_if_nonfinite=True
                         )
                     optimizer.step()
-            total += float(loss.detach()) * len(x)
+            losses.append((loss.detach(), len(x)))
             count += len(x)
-        return total / count
+        return weighted_loss_total(losses) / count
 
     def fit(
         self,

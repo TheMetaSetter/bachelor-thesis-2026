@@ -16,7 +16,9 @@ from ..method_runtime import (
     eligible_validation_batches,
     fit_neural_stages,
     require_no_labels,
+    host_arrays,
     to_device_tensor,
+    weighted_loss_total,
 )
 from ..prepared_data import iter_batches
 from .candi_adapter import SANA
@@ -161,17 +163,20 @@ class CANDI:
             self.adapters.eval()
         x = to_device_tensor(batch["x"], self.device)
         raw = (self._forward(x) - x).square().mean(dim=-1)
-        result = build_score_record(batch, raw.cpu().numpy(), score_kind="window")
+        values = {"raw_scores": raw}
         if self.adapters is not None:
-            latent = F.normalize(
+            values["window_score"] = raw.mean(dim=1)
+            values["latent"] = F.normalize(
                 self.encoder(x).mean(1),
                 dim=-1,
                 eps=self.settings["latent_normalization_epsilon"],
             )
-            result["auxiliary"] = {
-                "window_score": raw.mean(dim=1).cpu().numpy(),
-                "latent": latent.cpu().numpy(),
-            }
+        arrays = host_arrays(values)
+        result = build_score_record(
+            batch, arrays.pop("raw_scores"), score_kind="window"
+        )
+        if arrays:
+            result["auxiliary"] = arrays
         return result
 
     def update(self, batch: dict, context: dict) -> dict:
@@ -244,7 +249,8 @@ class CANDI:
     def _epoch(self, split: dict, optimizer=None) -> float:
         self.backbone.train(optimizer is not None)
         data = self.config["data"] | {"limits": self.config.get("limits", {})}
-        total = count = 0
+        losses = []
+        count = 0
         for batch in iter_batches(
             split, data, phase="offline", seed=self.config["seed"]
         ):
@@ -262,9 +268,9 @@ class CANDI:
                             self.backbone.parameters(), clip, error_if_nonfinite=True
                         )
                     optimizer.step()
-            total += float(loss.detach()) * len(x)
+            losses.append((loss.detach(), len(x)))
             count += len(x)
-        return total / count
+        return weighted_loss_total(losses) / count
 
     @torch.no_grad()
     def _validation_references(self, validation: dict) -> None:
@@ -272,15 +278,15 @@ class CANDI:
         scores, vectors = [], []
         for values in eligible_validation_batches(validation, self.config):
             x = to_device_tensor(values, self.device)
-            scores.append(
-                (self._forward(x) - x).square().mean(dim=(1, 2)).cpu().numpy()
-            )
+            score = (self._forward(x) - x).square().mean(dim=(1, 2))
             hidden = F.normalize(
                 self.encoder(x).mean(1),
                 dim=-1,
                 eps=self.settings["latent_normalization_epsilon"],
             )
-            vectors.append(hidden.cpu().numpy())
+            arrays = host_arrays({"score": score, "latent": hidden})
+            scores.append(arrays["score"])
+            vectors.append(arrays["latent"])
         if not scores:
             raise ValueError("CANDI requires eligible validation windows")
         self._fit_references(

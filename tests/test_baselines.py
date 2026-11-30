@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -26,6 +27,27 @@ def test_redlamp_correction_and_masked_reconstruction():
     assert mask.tolist() == [[[False, True], [False, False]]]
     loss = _masked_reconstruction(x, torch.full_like(x, 2.0), mask)
     assert loss == 3
+
+
+def test_redlamp_legacy_metadata_matches_the_direct_mask():
+    values = torch.zeros(1, 2, 2)
+    model = SimpleNamespace(
+        settings={
+            "label_correction": {"alpha": 0.1, "beta": 0.01},
+            "classification_weight": 0.5,
+        },
+        _forward=lambda x: (torch.full_like(x, 2.0), torch.zeros(1, 12)),
+    )
+    metadata = {
+        "classification_labels": torch.tensor([1]),
+        "augmentation_metadata": [
+            {"family_parameters_by_channel": {"1": {"changed_positions": [0]}}}
+        ],
+    }
+    direct_mask = torch.tensor([[[False, True], [False, False]]])
+    legacy = RedLamp._batch_loss(model, values, metadata)
+    direct = RedLamp._batch_loss(model, values, metadata | {"cell_mask": direct_mask})
+    torch.testing.assert_close(legacy, direct)
 
 
 def test_redlamp_frozen_scaling_and_endpoint_alignment():
@@ -397,3 +419,115 @@ def test_shared_constructor_state_round_trip(path, tmp_path):
         )
     )
     _assert_state_equal(first_state, second.state_dict())
+
+
+@pytest.mark.parametrize(
+    "class_name,module_name",
+    [
+        ("CANDI", "candi"),
+        ("M2N2", "m2n2"),
+        ("Moment", "moment"),
+        ("RedLamp", "redlamp"),
+    ],
+)
+def test_fitting_methods_group_loss_reads(monkeypatch, class_name, module_name):
+    from importlib import import_module
+
+    module = import_module(f"src.methods.{module_name}")
+    model_class = getattr(module, class_name)
+    model = SimpleNamespace(
+        config={
+            "seed": 6,
+            "data": {},
+            "synthetic": {},
+            "method": {"training": {"stages": [{"gradient_clip_norm": None}]}},
+        },
+        device=torch.device("cpu"),
+        backbone=torch.nn.Identity(),
+        network=torch.nn.Identity(),
+        model=torch.nn.Identity(),
+        rng=torch.Generator().manual_seed(6),
+        class_rotation_offset=0,
+        _forward=torch.zeros_like,
+        _reconstruct=torch.zeros_like,
+        _errors=torch.square,
+        _batch_loss=lambda values, _: values.square().mean().requires_grad_(),
+    )
+    second_count = 3 if class_name == "RedLamp" else 1
+    batches = [{"x": torch.ones(2, 1, 1)}, {"x": torch.full((second_count, 1, 1), 3.0)}]
+    optimizer = None
+    if class_name == "RedLamp":
+        batches.append({"x": torch.zeros(1, 1, 1)})
+        optimizer = SimpleNamespace(zero_grad=lambda **_: None, step=lambda: None)
+        monkeypatch.setattr(
+            module,
+            "augment",
+            lambda values, settings, **_: (values, settings),
+        )
+    monkeypatch.setattr(module, "iter_batches", lambda *args, **kwargs: iter(batches))
+
+    def reject_scalar_read(tensor):
+        pytest.fail("The epoch read a separate loss scalar.")
+
+    monkeypatch.setattr(torch.Tensor, "__float__", reject_scalar_read)
+    result = model_class._epoch(model, {}, optimizer=optimizer)
+    expected = (2.0 + 9.0 * second_count) / (2 + second_count)
+    if class_name == "RedLamp":
+        assert result == {"total_loss": expected, "skipped_windows": 1}
+    else:
+        assert result == expected
+
+
+def test_candi_preserves_grouped_score_record(monkeypatch):
+    from src.methods.candi import CANDI
+
+    method = CANDI(_candi_config(), encoder=torch.nn.Identity())
+    monkeypatch.setattr(method, "_forward", torch.zeros_like)
+    count = []
+    cpu = torch.Tensor.cpu
+
+    def read(tensor, *args, **kwargs):
+        count.append(tensor.shape)
+        return cpu(tensor, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "cpu", read)
+    x = np.array([[[3, 4], [3, 4]]], dtype=np.float32)
+    result = method.score({"x": x, "indices": np.array([[0, 1]])})
+    assert len(count) <= 1
+    np.testing.assert_array_equal(result["raw_scores"], np.array([[12.5, 12.5]]))
+    np.testing.assert_array_equal(result["auxiliary"]["window_score"], np.array([12.5]))
+    np.testing.assert_allclose(result["auxiliary"]["latent"], [[0.6, 0.8]])
+    assert all(value.dtype == np.float32 for value in result["auxiliary"].values())
+
+
+def test_m2n2_online_mask_preserves_threshold_and_loss():
+    from src.methods.m2n2 import M2N2
+
+    parameter = torch.nn.Parameter(torch.tensor(2.0))
+    method = SimpleNamespace(
+        device=torch.device("cpu"),
+        optimizer=torch.optim.SGD([parameter], lr=0.1),
+        adaptation_threshold=1.0,
+        network=torch.nn.Identity(),
+        config={"method": {"update": {"steps": 1, "gradient_clip_norm": None}}},
+        _errors=lambda values: parameter.square().expand(values.shape[:2]),
+    )
+    batch = {"x": np.zeros((1, 3, 1), dtype=np.float32)}
+    for scores in ([[1, 2, 3]], [[0, float("nan"), 3]]):
+        context = {"recorded_scores": np.array(scores, dtype=np.float32)}
+        if np.isfinite(context["recorded_scores"]).all():
+            result = M2N2.update(method, batch, context)
+            assert result == {"did_update": False, "loss": None, "normal_count": 0}
+        else:
+            with pytest.raises(ValueError, match="aligned and finite"):
+                M2N2.update(method, batch, context)
+        assert parameter.item() == 2.0
+
+    context = {"recorded_scores": np.array([[0, 1, 3]], dtype=np.float32)}
+    result = M2N2.update(method, batch, context)
+    assert result == {
+        "did_update": True,
+        "loss": pytest.approx(4 / 3),
+        "normal_count": 1,
+    }
+    assert parameter.item() < 2.0

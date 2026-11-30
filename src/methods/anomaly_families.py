@@ -18,9 +18,7 @@ def inject_spike_family(
     settings = injector._family_settings("spike")
     max_spikes = int(settings.get("max_spikes", 3))
     num_spikes = int(
-        injector._randint(
-            1, min(segment_length, max_spikes) + 1, (1,), device=segment.device
-        ).item()
+        injector._randint(1, min(segment_length, max_spikes) + 1, (1,)).item()
     )
     spike_positions = (
         injector._randperm(segment_length, device=segment.device)[:num_spikes]
@@ -70,8 +68,8 @@ def _finish_spike(
     )
     family_parameters = injector._attach_change_metadata(
         {
-            "spike_positions": [int(position.item()) for position in spike_positions],
-            "spike_strength": float(spike_strength.detach().cpu()),
+            "spike_positions": spike_positions,
+            "spike_strength": spike_strength.detach(),
         },
         channel_mask,
     )
@@ -114,11 +112,8 @@ def inject_speedup_family(
         clean_channel_window, start_index, end_index
     )
     factors = injector._family_settings("speedup").get("factors", [1.5, 2.0, 3.0])
-    speed_factor = float(
-        torch.tensor(factors, device=segment.device)[
-            injector._randint(0, len(factors), (1,), device=segment.device)
-        ].item()
-    )
+    factor_index = injector._randint(0, len(factors), (1,)).item()
+    speed_factor = float(torch.tensor(factors, device="cpu")[factor_index].item())
     source_positions = (
         torch.linspace(
             0.0,
@@ -156,7 +151,7 @@ def inject_noise_family(
     segment = injector._extract_channel_segment(
         clean_channel_window, start_index, end_index
     )
-    noise_std = float((injector._segment_scale(segment) * 0.35).detach().cpu())
+    noise_std = (injector._segment_scale(segment) * 0.35).detach()
     updated_segment = (
         segment
         + injector._randn(*segment.shape, device=segment.device, dtype=segment.dtype)
@@ -187,15 +182,11 @@ def inject_cutoff_family(
     segment = injector._extract_channel_segment(
         clean_channel_window, start_index, end_index
     )
-    cutoff_mode = (
-        "zero"
-        if bool(injector._rand(1, device=segment.device).item() < 0.5)
-        else "hold"
-    )
+    cutoff_mode = "zero" if bool(injector._rand(1).item() < 0.5) else "hold"
     if cutoff_mode == "zero":
         updated_segment = torch.zeros_like(segment)
     else:
-        updated_segment = torch.full_like(segment, float(segment[0].detach().cpu()))
+        updated_segment = segment[0].detach().expand_as(segment)
     updated_segment = injector._boost_visibility(segment, updated_segment)
     local_mask = torch.ones(segment.shape[0], dtype=torch.long, device=segment.device)
     anomalous_channel_window, channel_mask = injector._apply_segment_update(
@@ -221,8 +212,8 @@ def inject_average_family(
     segment = injector._extract_channel_segment(
         clean_channel_window, start_index, end_index
     )
-    segment_mean = float(segment.mean().detach().cpu())
-    updated_segment = torch.full_like(segment, segment_mean)
+    segment_mean = segment.mean().detach()
+    updated_segment = segment_mean.expand_as(segment)
     updated_segment = injector._boost_visibility(segment, updated_segment)
     local_mask = torch.ones(segment.shape[0], dtype=torch.long, device=segment.device)
     anomalous_channel_window, channel_mask = injector._apply_segment_update(
@@ -250,15 +241,9 @@ def inject_scale_family(
     )
     center = segment.mean()
     factors = injector._family_settings("scale").get("factors", [0.25, 0.5, 1.5, 2.0])
-    scale_factor_candidates = torch.tensor(
-        factors, device=segment.device, dtype=segment.dtype
-    )
+    factor_index = injector._randint(0, len(factors), (1,)).item()
     scale_factor = float(
-        scale_factor_candidates[
-            injector._randint(
-                0, scale_factor_candidates.shape[0], (1,), device=segment.device
-            )
-        ].item()
+        torch.tensor(factors, dtype=segment.dtype, device="cpu")[factor_index].item()
     )
     updated_segment = center + (segment - center) * scale_factor
     updated_segment = injector._boost_visibility(segment, updated_segment)
@@ -304,7 +289,7 @@ def inject_wander_family(
         local_mask,
     )
     family_parameters = injector._attach_change_metadata(
-        {"drift_scale": float(drift_scale.detach().cpu())},
+        {"drift_scale": drift_scale.detach()},
         channel_mask,
     )
     return anomalous_channel_window, channel_mask, family_parameters
@@ -320,12 +305,11 @@ def inject_contextual_family(
         clean_channel_window, start_index, end_index
     )
     full_channel = clean_channel_window[:, 0]
-    outside_context_mask = torch.ones(
-        full_channel.shape[0], dtype=torch.bool, device=full_channel.device
-    )
-    outside_context_mask[start_index:end_index] = False
-    if outside_context_mask.any():
-        outside_context_mean = full_channel[outside_context_mask].mean()
+    if start_index > 0 or end_index < len(full_channel):
+        outside_context = torch.cat(
+            (full_channel[:start_index], full_channel[end_index:])
+        )
+        outside_context_mean = outside_context.mean()
     else:
         outside_context_mean = full_channel.mean()
     contextual_offset = outside_context_mean - segment.mean()
@@ -341,7 +325,7 @@ def inject_contextual_family(
         local_mask,
     )
     family_parameters = injector._attach_change_metadata(
-        {"contextual_offset": float(contextual_offset.detach().cpu())},
+        {"contextual_offset": contextual_offset.detach()},
         channel_mask,
     )
     return anomalous_channel_window, channel_mask, family_parameters
@@ -368,7 +352,7 @@ def inject_upsidedown_family(
         local_mask,
     )
     family_parameters = injector._attach_change_metadata(
-        {"inversion_center": float(inversion_center.detach().cpu())},
+        {"inversion_center": inversion_center.detach()},
         channel_mask,
     )
     return anomalous_channel_window, channel_mask, family_parameters
@@ -384,17 +368,12 @@ def inject_mixture_family(
         name for name in injector.family_registry if name != "mixture"
     ]
     max_component_count = min(3, len(primitive_component_names))
-    component_count = int(
-        injector._randint(
-            2, max_component_count + 1, (1,), device=clean_channel_window.device
-        ).item()
-    )
-    component_indices = injector._randperm(
-        len(primitive_component_names),
-        device=clean_channel_window.device,
-    )[:component_count]
+    component_count = injector._randint(2, max_component_count + 1, (1,)).item()
+    component_indices = injector._randperm(len(primitive_component_names))[
+        :component_count
+    ]
     selected_components = [
-        primitive_component_names[int(index.item())] for index in component_indices
+        primitive_component_names[index] for index in component_indices.tolist()
     ]
 
     working_channel_window = clean_channel_window.clone()
@@ -416,12 +395,13 @@ def inject_mixture_family(
         )
         working_channel_window = component_window
         combined_mask = torch.maximum(combined_mask, component_mask)
-        mixture_components.append(
-            {
-                "component_family": component_name,
-                "component_parameters": component_parameters,
-            }
-        )
+        if injector.include_metadata:
+            mixture_components.append(
+                {
+                    "component_family": component_name,
+                    "component_parameters": component_parameters,
+                }
+            )
 
     family_parameters = injector._attach_change_metadata(
         {"mixture_components": mixture_components},

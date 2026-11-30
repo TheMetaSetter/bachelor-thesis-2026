@@ -40,6 +40,40 @@ def to_device_tensor(values: Any, device: torch.device) -> torch.Tensor:
     return torch.as_tensor(values, device=device, dtype=torch.float32)
 
 
+def weighted_loss_total(losses: list[tuple[torch.Tensor, int]]) -> float:
+    """Read scalar losses together and add them in batch order."""
+    if not losses:
+        return 0.0
+    values = torch.stack([loss for loss, _ in losses]).tolist()
+    total = 0.0
+    for value, (_, count) in zip(values, losses, strict=True):
+        total += value * count
+    return total
+
+
+def host_arrays(values: Mapping[str, torch.Tensor]) -> dict[str, np.ndarray]:
+    """Copy each group of device tensors with the same dtype to the CPU."""
+    groups: dict[tuple[torch.device, torch.dtype], list[str]] = {}
+    arrays = {}
+    for name, value in values.items():
+        if value.device.type == "cpu":
+            arrays[name] = value.numpy()
+        else:
+            groups.setdefault((value.device, value.dtype), []).append(name)
+    for names in groups.values():
+        if len(names) == 1:
+            arrays[names[0]] = values[names[0]].cpu().numpy()
+            continue
+        combined = torch.cat([values[name].reshape(-1) for name in names]).cpu().numpy()
+        offset = 0
+        for name in names:
+            value = values[name]
+            stop = offset + value.numel()
+            arrays[name] = combined[offset:stop].reshape(value.shape)
+            offset = stop
+    return {name: arrays[name] for name in values}
+
+
 def build_score_record(
     batch: Mapping[str, Any], raw_scores: Any, *, score_kind: str
 ) -> dict[str, Any]:

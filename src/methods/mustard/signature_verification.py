@@ -74,14 +74,12 @@ def build_pnn_token_mask(
 ) -> torch.Tensor:
     """Select tokens with recurrent signatures that are not known anomalies."""
     batch_size, length, _ = signatures.shape
-    mask = torch.zeros(
-        (batch_size, length), dtype=torch.bool, device=known_anomaly_mask.device
-    )
+    mask = torch.zeros((batch_size, length), dtype=torch.bool, device="cpu")
     if recurrent_signatures:
-        for b in range(batch_size):
-            for t, row in enumerate(signatures[b].tolist()):
+        for batch_index, rows in enumerate(signatures.tolist()):
+            for token_index, row in enumerate(rows):
                 if tuple(row) in recurrent_signatures:
-                    mask[b, t] = True
+                    mask[batch_index, token_index] = True
     if mask.shape != known_anomaly_mask.shape:
         raise ValueError("known_anomaly_mask shape must match signature tokens")
-    return mask & ~known_anomaly_mask.to(dtype=torch.bool)
+    return mask.to(known_anomaly_mask.device) & ~known_anomaly_mask.to(dtype=torch.bool)

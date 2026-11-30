@@ -2,6 +2,7 @@
 
 import torch
 
+from ...method_runtime import host_arrays
 from ...scoring import reconstruction_scores
 
 
@@ -16,7 +17,7 @@ def point_errors(window, reconstructions, space, scaler):
     )
 
 
-def uncertainty(passes, errors, requested, correction):
+def uncertainty(passes, errors, requested, correction, *, as_tensors=False):
     if len(passes) <= correction:
         return {}
 
@@ -46,4 +47,5 @@ def uncertainty(passes, errors, requested, correction):
     result["classification_variance_mean"] = result[
         "classification_probability_variance"
     ].mean(dim=-1)
-    return {name: result[name].cpu().numpy() for name in requested}
+    fields = {name: result[name] for name in requested}
+    return fields if as_tensors else host_arrays(fields)

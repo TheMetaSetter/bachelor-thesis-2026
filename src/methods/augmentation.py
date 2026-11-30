@@ -24,7 +24,8 @@ _CLASS_NAMES = ("normal", *_FAMILIES)
 
 
 class _AnomalyInjector:
-    def __init__(self, settings, generator):
+    def __init__(self, settings, generator, *, include_metadata: bool):
+        self.include_metadata = include_metadata
         self.min_segment_fraction = settings["min_segment_fraction"]
         self.max_segment_fraction = settings["max_segment_fraction"]
         self.spike_scale = settings["spike_scale"]
@@ -47,10 +48,8 @@ class _AnomalyInjector:
     def _family_settings(self, family_name: str) -> dict[str, Any]:
         return self.family_intensity.get(family_name, {})
 
-    def _rand(self, *shape: int, device: torch.device) -> torch.Tensor:
-        return torch.rand(shape, generator=self._rng, dtype=torch.float32).to(
-            device=device
-        )
+    def _rand(self, *shape: int) -> torch.Tensor:
+        return torch.rand(shape, generator=self._rng, dtype=torch.float32, device="cpu")
 
     def _randn(
         self, *shape: int, device: torch.device, dtype: torch.dtype
@@ -63,19 +62,16 @@ class _AnomalyInjector:
         low: int,
         high: int,
         shape: tuple[int, ...],
-        *,
-        device: torch.device,
     ) -> torch.Tensor:
-        random_tensor = torch.randint(low, high, shape, generator=self._rng)
+        return torch.randint(low, high, shape, generator=self._rng, device="cpu")
+
+    def _randperm(
+        self, size: int, *, device: torch.device | str = "cpu"
+    ) -> torch.Tensor:
+        random_tensor = torch.randperm(size, generator=self._rng, device="cpu")
         return random_tensor.to(device=device)
 
-    def _randperm(self, size: int, *, device: torch.device) -> torch.Tensor:
-        random_tensor = torch.randperm(size, generator=self._rng)
-        return random_tensor.to(device=device)
-
-    def _sample_segment_bounds(
-        self, window_size: int, device: torch.device
-    ) -> tuple[int, int]:
+    def _sample_segment_bounds(self, window_size: int) -> tuple[int, int]:
         # Every anomaly family starts from one contiguous subsequence so the
         # resulting mask can still be reasoned about on the original timeline.
         min_segment_length = max(1, int(window_size * self.min_segment_fraction))
@@ -84,29 +80,21 @@ class _AnomalyInjector:
         )
         max_segment_length = min(max_segment_length, window_size)
         segment_length = int(
-            self._randint(
-                min_segment_length, max_segment_length + 1, (1,), device=device
-            ).item()
+            self._randint(min_segment_length, max_segment_length + 1, (1,)).item()
         )
         max_start_index = max(window_size - segment_length, 0)
-        start_index = int(
-            self._randint(0, max_start_index + 1, (1,), device=device).item()
-        )
+        start_index = int(self._randint(0, max_start_index + 1, (1,)).item())
         end_index = start_index + segment_length
         return start_index, end_index
 
-    def _sample_affected_channels(
-        self, num_channels: int, device: torch.device
-    ) -> list[int]:
+    def _sample_affected_channels(self, num_channels: int) -> list[int]:
         min_channels = max(1, num_channels // 10)
         max_channels = max(min_channels, num_channels // 2)
         num_selected_channels = int(
-            self._randint(min_channels, max_channels + 1, (1,), device=device).item()
+            self._randint(min_channels, max_channels + 1, (1,)).item()
         )
-        selected_indices = self._randperm(num_channels, device=device)[
-            :num_selected_channels
-        ]
-        return [int(index.item()) for index in selected_indices.sort().values]
+        selected_indices = self._randperm(num_channels)[:num_selected_channels]
+        return selected_indices.sort().values.tolist()
 
     def _extract_channel_segment(
         self,
@@ -139,10 +127,15 @@ class _AnomalyInjector:
         family_parameters: dict[str, Any],
         channel_mask: torch.Tensor,
     ) -> dict[str, Any]:
-        changed_positions = [
-            int(position.item())
-            for position in torch.nonzero(channel_mask, as_tuple=False).flatten()
-        ]
+        if not self.include_metadata:
+            return {}
+        family_parameters = {
+            key: value.tolist() if isinstance(value, torch.Tensor) else value
+            for key, value in family_parameters.items()
+        }
+        changed_positions = (
+            channel_mask.cpu().nonzero(as_tuple=False).flatten().tolist()
+        )
         family_parameters["changed_positions"] = changed_positions
         family_parameters["changed_position_count"] = len(changed_positions)
         return family_parameters
@@ -186,16 +179,12 @@ class _AnomalyInjector:
         self,
         clean_window: torch.Tensor,
         anomaly_family: str,
-    ) -> tuple[torch.Tensor, torch.Tensor, dict[str, Any]]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, dict[str, Any] | None]:
         window_size, num_channels = clean_window.shape
-        start_index, end_index = self._sample_segment_bounds(
-            window_size, clean_window.device
-        )
+        start_index, end_index = self._sample_segment_bounds(window_size)
         # Keep the original RNG step when the family is already known.
-        self._randint(0, 1, (1,), device=clean_window.device)
-        affected_channels = self._sample_affected_channels(
-            num_channels, clean_window.device
-        )
+        self._randint(0, 1, (1,))
+        affected_channels = self._sample_affected_channels(num_channels)
 
         augmented_window = clean_window.clone()
         family_parameters_by_channel: dict[str, dict[str, Any]] = {}
@@ -219,8 +208,11 @@ class _AnomalyInjector:
             augmented_window[:, channel_index] = anomalous_channel_window.squeeze(-1)
             anomaly_mask = torch.maximum(anomaly_mask, channel_mask)
             cell_mask[:, channel_index] = channel_mask.bool()
-            family_parameters_by_channel[str(channel_index)] = family_parameters
+            if self.include_metadata:
+                family_parameters_by_channel[str(channel_index)] = family_parameters
 
+        if not self.include_metadata:
+            return augmented_window, anomaly_mask, cell_mask, None
         augmentation_metadata = {
             "is_synthetic_anomaly": True,
             "anomaly_family": anomaly_family,
@@ -266,20 +258,15 @@ class _AnomalyInjector:
         ) % num_classes
         return quota
 
-    def _sample_class_labels(
-        self,
-        *,
-        batch_size: int,
-        device: torch.device,
-    ) -> torch.Tensor:
+    def _sample_class_labels(self, batch_size: int) -> torch.Tensor:
         class_quota = self._balanced_class_quota(batch_size)
         ordered_labels: list[int] = []
         for class_index, count in class_quota.items():
             ordered_labels.extend([class_index] * count)
         ordered_label_tensor = torch.tensor(
-            ordered_labels, dtype=torch.long, device=device
+            ordered_labels, dtype=torch.long, device="cpu"
         )
-        shuffled_positions = self._randperm(batch_size, device=device)
+        shuffled_positions = self._randperm(batch_size)
         return ordered_label_tensor[shuffled_positions]
 
     def apply(self, x):
@@ -289,34 +276,44 @@ class _AnomalyInjector:
         cell_masks = torch.zeros(
             (batch_size, window_size, num_channels), dtype=torch.bool, device=x.device
         )
-        labels = self._sample_class_labels(batch_size=batch_size, device=x.device)
-        metadata = []
+        labels = self._sample_class_labels(batch_size)
+        metadata = [] if self.include_metadata else None
         for index, label in enumerate(labels.tolist()):
             if label == 0:
-                metadata.append(self._build_clean_metadata())
+                if metadata is not None:
+                    metadata.append(self._build_clean_metadata())
                 continue
             output[index], masks[index], cell_masks[index], record = (
                 self._inject_window(x[index], _CLASS_NAMES[label])
             )
-            metadata.append(record)
-        return output, {
-            "classification_labels": labels,
+            if metadata is not None:
+                metadata.append(record)
+        supervision = {
+            "classification_labels": labels.to(x.device),
             "classification_class_names": _CLASS_NAMES,
             "synthetic_anomaly_mask": masks.bool(),
             "cell_mask": cell_masks,
-            "augmentation_metadata": metadata,
             "class_rotation_offset": self._class_rotation_offset,
         }
+        if metadata is not None:
+            supervision["augmentation_metadata"] = metadata
+        return output, supervision
 
 
 def augment(
-    x: torch.Tensor, settings: dict, *, generator: torch.Generator
+    x: torch.Tensor,
+    settings: dict,
+    *,
+    generator: torch.Generator,
+    include_metadata: bool = True,
 ) -> tuple[torch.Tensor, dict]:
-    """Return new observations and synthetic supervision for one batch."""
+    """Return augmented observations and supervision, with optional provenance."""
     if x.ndim != 3 or min(x.shape) < 1 or not x.is_floating_point():
         raise ValueError(
             "augmentation requires a nonempty floating-point [batch, time, feature] tensor"
         )
     if generator.device.type != "cpu":
         raise ValueError("augmentation requires a CPU generator")
-    return _AnomalyInjector(settings, generator).apply(x)
+    return _AnomalyInjector(
+        settings, generator, include_metadata=include_metadata
+    ).apply(x)
