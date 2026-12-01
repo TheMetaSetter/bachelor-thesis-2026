@@ -300,6 +300,7 @@ class _AnomalyInjector:
         return output, supervision
 
 
+# This function is the most important of this file.
 def augment(
     x: torch.Tensor,
     settings: dict,
