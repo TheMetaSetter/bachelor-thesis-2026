@@ -22,7 +22,7 @@ dependencies = [
   "einx==0.4.3",
   "gdown==6.5.2",
   "affiliation @ git+https://github.com/ahstat/affiliation-metrics-py.git@8d8449858096bbade6a6e70848d05c9cc9b846fe",
-  "vus @ git+https://github.com/TheDatumOrg/VUS.git@467bace0c103f5c2bdb4900306d82939bcac8ff9",
+  "vus @ git+https://github.com/TheDatumOrg/VUS.git@42b0d135398d8a45234614e01ddfb7a6f71be58e",
 ]
 
 [project.optional-dependencies]
