@@ -68,7 +68,7 @@ _DATA_REQUIRED = set(
     "dataset prepared_root window_size train_stride validation_stride test_stride online_stride "
     "tail_policy gap_policy expected_interval_seconds batch_size shuffle_train".split()
 )
-_DATA_OPTIONAL = {"method_window_sizes", "method_strides", "synthetic_profile"}
+_DATA_OPTIONAL = {"method_window_sizes", "method_strides", "synthetic_profile", "num_workers"}
 _EVALUATION_REQUIRED = {
     "score_space",
     "point_score_transform",
@@ -180,6 +180,8 @@ def _validate_data(data, path):
     expected_gap = "preserve_source_rows" if interval is None else "break_at_time_gaps"
     if data["gap_policy"] != expected_gap or type(data["shuffle_train"]) is not bool:
         raise ValueError(f"{path}: invalid gap policy or training shuffle")
+    data.setdefault("num_workers", 0)
+    _integer(data["num_workers"], 0, f"{path}: num_workers")
     data.setdefault("method_window_sizes", {"moment": 512})
     data.setdefault("method_strides", {})
     for method, size in data["method_window_sizes"].items():

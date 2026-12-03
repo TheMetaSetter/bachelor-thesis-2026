@@ -65,17 +65,21 @@ def test_supplied_offline_epoch_totals():
     for path in paths:
         method = load_yaml(path)
         if method.get("training") is not None:
-            totals[method["method"], method["variant"]] = sum(
-                stage["epochs"] for stage in method["training"]["stages"]
+            totals[path.name] = (
+                method["method"],
+                [stage["epochs"] for stage in method["training"]["stages"]],
             )
-    assert {method for method, _ in totals} == {
-        "mustard",
-        "redlamp",
-        "candi",
-        "m2n2",
-        "moment",
+    assert {method for method, _ in totals.values()} == {
+        "mustard", "redlamp", "candi", "m2n2", "moment"
     }
-    assert set(totals.values()) == {30}
+    short_profiles = {f"mustard_o{variant}_offline_8_2.yaml" for variant in range(3)}
+    assert short_profiles <= totals.keys()
+    for name, (method, stages) in totals.items():
+        if name in short_profiles:
+            assert method == "mustard"
+            assert stages == [8, 2]
+        else:
+            assert sum(stages) == 30, name
 
 
 def test_discovery():

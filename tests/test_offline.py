@@ -212,8 +212,10 @@ def test_synthetic_smd_uses_saved_validation_and_two_masks(offline, monkeypatch)
     assert saved["unknown_label_windows"] == 1
 
 
-def test_interrupted_offline_fit_matches_continuation(offline):
+@pytest.mark.parametrize("workers", [0, 9])
+def test_interrupted_offline_fit_matches_continuation(offline, workers):
     module, config, events = offline
+    config["data"]["num_workers"] = workers
     paths = []
     for interrupt in (False, True):
         run = allocate_run(config, project_root=config["project_root"])

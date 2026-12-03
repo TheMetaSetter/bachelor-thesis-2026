@@ -168,8 +168,10 @@ def test_later_input_cannot_change_finalized_prefix(online):
     assert _scores(first)[8] != _scores(second)[8]
 
 
-def test_online_recovers_cursor_rng_optimizer_buffer_and_scores(online):
+@pytest.mark.parametrize("workers", [0, 9])
+def test_online_recovers_cursor_rng_optimizer_buffer_and_scores(online, workers):
     module, config, events, _ = online
+    config["data"]["num_workers"] = workers
     original, interrupted = _allocate(config), _allocate(config)
     module.run_online(original)
     events["interrupt"] = 10

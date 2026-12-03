@@ -9,26 +9,26 @@ encoder:
   dropout: 0.1
 wandb_logging: true
 wandb_project: mustard
-kaggle_backup: false
+kaggle_backup: true
 reporting_profiles:
 - reporting_profiles/offline_detection.yaml
 - reporting_profiles/online_detection.yaml
 - reporting_profiles/uncertainty.yaml
 cells:
 - data_profile: data_profiles/smd.yaml
-  method_profile: method_profiles/mustard_o0_offline.yaml
+  method_profile: method_profiles/mustard_o0_offline_8_2.yaml
   evaluation_profile: evaluation_profiles/mustard_latent_q95_ewma075.yaml
   entity: machine-1-6
   phase: offline
   device: cuda
 - data_profile: data_profiles/smd.yaml
-  method_profile: method_profiles/mustard_o1_offline.yaml
+  method_profile: method_profiles/mustard_o1_offline_8_2.yaml
   evaluation_profile: evaluation_profiles/mustard_latent_q95_ewma075.yaml
   entity: machine-1-6
   phase: offline
   device: cuda
 - data_profile: data_profiles/smd.yaml
-  method_profile: method_profiles/mustard_o2_offline.yaml
+  method_profile: method_profiles/mustard_o2_offline_8_2.yaml
   evaluation_profile: evaluation_profiles/mustard_latent_q95_ewma075.yaml
   entity: machine-1-6
   phase: offline
@@ -52,19 +52,19 @@ cells:
   phase: online
   device: cuda
 - data_profile: data_profiles/smd.yaml
-  method_profile: method_profiles/mustard_o0_offline.yaml
+  method_profile: method_profiles/mustard_o0_offline_8_2.yaml
   evaluation_profile: evaluation_profiles/mustard_latent_q95_ewma075.yaml
   entity: machine-3-4
   phase: offline
   device: cuda
 - data_profile: data_profiles/smd.yaml
-  method_profile: method_profiles/mustard_o1_offline.yaml
+  method_profile: method_profiles/mustard_o1_offline_8_2.yaml
   evaluation_profile: evaluation_profiles/mustard_latent_q95_ewma075.yaml
   entity: machine-3-4
   phase: offline
   device: cuda
 - data_profile: data_profiles/smd.yaml
-  method_profile: method_profiles/mustard_o2_offline.yaml
+  method_profile: method_profiles/mustard_o2_offline_8_2.yaml
   evaluation_profile: evaluation_profiles/mustard_latent_q95_ewma075.yaml
   entity: machine-3-4
   phase: offline
@@ -88,19 +88,19 @@ cells:
   phase: online
   device: cuda
 - data_profile: data_profiles/smd.yaml
-  method_profile: method_profiles/mustard_o0_offline.yaml
+  method_profile: method_profiles/mustard_o0_offline_8_2.yaml
   evaluation_profile: evaluation_profiles/mustard_latent_q95_ewma075.yaml
   entity: machine-3-9
   phase: offline
   device: cuda
 - data_profile: data_profiles/smd.yaml
-  method_profile: method_profiles/mustard_o1_offline.yaml
+  method_profile: method_profiles/mustard_o1_offline_8_2.yaml
   evaluation_profile: evaluation_profiles/mustard_latent_q95_ewma075.yaml
   entity: machine-3-9
   phase: offline
   device: cuda
 - data_profile: data_profiles/smd.yaml
-  method_profile: method_profiles/mustard_o2_offline.yaml
+  method_profile: method_profiles/mustard_o2_offline_8_2.yaml
   evaluation_profile: evaluation_profiles/mustard_latent_q95_ewma075.yaml
   entity: machine-3-9
   phase: offline

@@ -65,12 +65,19 @@ def test_experiment_rejects_two_profiles_for_one_dataset(experiments):
         module.plan_experiment(path, project_root=project)
 
 
-def test_planning_has_no_filesystem_side_effects(experiments):
+@pytest.mark.parametrize("extra_datasets", [[], ["swat"]])
+def test_planning_has_no_filesystem_side_effects(experiments, extra_datasets):
     module, project = experiments
     path = project / "configs/experiments/smd_comparison.yaml"
+    definition = load_yaml(path)
+    definition["datasets"] = extra_datasets
+    path.write_text(yaml.safe_dump(definition))
     original = path.read_bytes()
     plan = module.plan_experiment(path, project_root=project)
-    assert len(plan) == 2
+    assert {run["dataset"] for run in plan} == {"smd", *extra_datasets}
+    assert {run["phase"] for run in plan if run["dataset"] == "smd"} == {
+        "offline", "online"
+    }
     assert all("run_id" not in cell for cell in plan)
     assert not (project / "outputs").exists()
     assert path.read_bytes() == original
@@ -99,8 +106,13 @@ def test_shared_profile_updates_two_new_plans(experiments):
 
     add_datasets(first, ["smd"], project, lambda _: {"smd": version})
     for path in (first, second):
-        plan = module.plan_experiment(path, project_root=project, smoke=True)
-        assert {run["data"]["prepared_root"] for run in plan} == {version}
+        plan = module.plan_experiment(path, project_root=project)
+        smd_runs = [run for run in plan if run["dataset"] == "smd"]
+        assert smd_runs
+        assert {run["data"]["prepared_root"] for run in smd_runs} == {version}
+        swat_runs = [run for run in plan if run["dataset"] == "swat"]
+        if swat_runs:
+            assert all(run["data"]["prepared_root"] != version for run in swat_runs)
 
 
 def test_smoke_adds_pinned_offline_dependency_for_selected_variant(experiments):
@@ -113,6 +125,7 @@ def test_smoke_adds_pinned_offline_dependency_for_selected_variant(experiments):
     baseline.with_stem("mustard_a0_from_o1").write_text(yaml.safe_dump(profile))
     definition["cells"][1]["method_profile"] = "method_profiles/mustard_a0_from_o1.yaml"
     definition["random_seeds"] = [2, 4]
+    definition["datasets"] = []
     path.write_text(yaml.safe_dump(definition))
     plan = module.plan_experiment(path, project_root=project, smoke=True)
     assert [(cell["variant"], cell["seed"]) for cell in plan] == [

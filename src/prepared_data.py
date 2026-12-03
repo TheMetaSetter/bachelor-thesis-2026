@@ -9,6 +9,7 @@ from typing import Any
 
 import numpy as np
 import pyarrow.parquet as pq
+import torch
 
 from . import protocols
 
@@ -211,32 +212,68 @@ def _window_schedule(split, config, phase, seed):
     return islice(iterator, limits.get(key))
 
 
+class WindowBatches(torch.utils.data.Dataset):
+    """Build one scheduled CPU batch."""
+
+    def __init__(self, split, data_config, phase, seed):
+        self.split = split
+        self.data_config = data_config
+        self.phase = phase
+        starts = list(_window_schedule(split, data_config, phase, seed))
+        size = 1 if phase == "online" else data_config["batch_size"]
+        self.batches = [starts[index:index + size] for index in range(0, len(starts), size)]
+        if not self.batches:
+            raise ValueError(f"{split['identity']['split']}: no usable windows")
+
+    def __len__(self):
+        return len(self.batches)
+
+    def __getitem__(self, index):
+        segment_ids, offsets = np.asarray(self.batches[index]).T
+        indices = offsets[:, None] + np.arange(self.data_config["window_size"])
+        batch = dict(
+            x=self.split["x"][indices],
+            indices=indices,
+            segment_ids=segment_ids,
+            identity=self.split["identity"],
+        )
+        for field in ("labels", "timestamps"):
+            if field in self.split:
+                batch[field] = self.split[field][indices]
+        protocols.validate_data_output(
+            batch, {**self.split["identity"], "data": self.data_config, "phase": self.phase}
+        )
+        return batch
+
+
+def _identity_batch(batch):
+    return batch
+
+
 def iter_batches(
     split: dict, data_config: dict, *, phase: str, seed: int
 ) -> Iterator[dict]:
-    """Yield one batch at a time and keep original split positions."""
+    """Yield ordered CPU batches and keep original split positions."""
     if phase not in {"offline", "online"}:
         raise ValueError(f"unknown phase: {phase}")
-    starts = _window_schedule(split, data_config, phase, seed)
-    size = 1 if phase == "online" else data_config["batch_size"]
-    positions = np.arange(data_config["window_size"])
-    entries = list(islice(starts, size))
-    if not entries:
-        raise ValueError(f"{split['identity']['split']}: no usable windows")
-    while entries:
-        segment_ids, offsets = np.asarray(entries).T
-        indices = offsets[:, None] + positions
-        batch = dict(
-            x=split["x"][indices],
-            indices=indices,
-            segment_ids=segment_ids,
-            identity=split["identity"],
+    dataset = WindowBatches(split, data_config, phase, seed)
+    workers = data_config.get("num_workers", 0)
+    loader = torch.utils.data.DataLoader(
+        dataset,
+        batch_size=None,
+        shuffle=False,
+        num_workers=workers,
+        multiprocessing_context="spawn" if workers else None,
+        collate_fn=_identity_batch,
+        generator=torch.Generator().manual_seed(seed),
+        pin_memory=False,
+        persistent_workers=False,
+        prefetch_factor=1 if workers else None,
+    )
+    if workers:
+        print(
+            f"Starting {workers} DataLoader workers with spawn "
+            f"(phase={phase}, split={split['identity']['split']})",
+            flush=True,
         )
-        for field in ("labels", "timestamps"):
-            if field in split:
-                batch[field] = split[field][indices]
-        protocols.validate_data_output(
-            batch, {**split["identity"], "data": data_config, "phase": phase}
-        )
-        yield batch
-        entries = list(islice(starts, size))
+    yield from loader
