@@ -260,13 +260,7 @@ bsc-thesis-ref-codebases/
 
 tests/
 
-
-
-
-
 scripts/
-
-AGENTS.md
 
 # Research source and tests are code; ignore rules for data/scripts must not hide them.
 !/src/data/
