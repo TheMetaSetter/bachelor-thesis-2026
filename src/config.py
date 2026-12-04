@@ -68,7 +68,12 @@ _DATA_REQUIRED = set(
     "dataset prepared_root window_size train_stride validation_stride test_stride online_stride "
     "tail_policy gap_policy expected_interval_seconds batch_size shuffle_train".split()
 )
-_DATA_OPTIONAL = {"method_window_sizes", "method_strides", "synthetic_profile", "num_workers"}
+_DATA_OPTIONAL = {
+    "method_window_sizes",
+    "method_strides",
+    "synthetic_profile",
+    "num_workers",
+}
 _EVALUATION_REQUIRED = {
     "score_space",
     "point_score_transform",

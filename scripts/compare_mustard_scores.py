@@ -17,9 +17,7 @@ def save_table(frame, directory, name):
     directory.mkdir(parents=True, exist_ok=True)
     frame.to_parquet(directory / f"{name}.parquet", index=False)
     selected = frame[frame["label"].isin([0, 1]) & frame["score"].notna()]
-    summary = selected.groupby("label")["score"].describe(
-        percentiles=[0.05, 0.5, 0.95]
-    )
+    summary = selected.groupby("label")["score"].describe(percentiles=[0.05, 0.5, 0.95])
     summary.to_csv(directory / f"{name}-summary.csv")
 
 
@@ -31,8 +29,13 @@ def export_test(config, entity, directory):
     split = entity["splits"]["test"]
     if len(scores) != stop - start:
         raise ValueError("test scores do not match the recorded stream range")
-    frame = pd.DataFrame({"point_index": np.arange(start, stop), "score": scores,
-                          "label": split["labels"][start:stop]})
+    frame = pd.DataFrame(
+        {
+            "point_index": np.arange(start, stop),
+            "score": scores,
+            "label": split["labels"][start:stop],
+        }
+    )
     save_table(frame, directory, "test")
 
 
@@ -41,19 +44,30 @@ def export_validation(config, entity, metadata, directory):
     method = create_method(config | {"scaler": entity["scaler"]})
     path = Path(metadata["details"]["selected_checkpoint"])
     descriptor = json.loads(path.with_suffix(path.suffix + ".json").read_text())
-    state = load_checkpoint(path, expected_identity=descriptor["identity"] | {"role": descriptor["role"]})
+    state = load_checkpoint(
+        path, expected_identity=descriptor["identity"] | {"role": descriptor["role"]}
+    )
     method.load_state_dict(state)
     validation = entity["splits"]["validation"]
     _, held_out = split_validation(validation)
     frames = []
-    for record, mask in synthetic_records(method, held_out, config, config["evaluation"]["score_space"]):
+    for record, mask in synthetic_records(
+        method, held_out, config, config["evaluation"]["score_space"]
+    ):
         indices = np.asarray(record["indices"])
         scores = np.asarray(record["raw_scores"])
         labels = np.asarray(mask)
         if indices.shape != scores.shape or scores.shape != labels.shape:
             raise ValueError("synthetic scores, indices, and masks do not align")
-        frames.append(pd.DataFrame({"point_index": indices.ravel() + len(validation["x"]) // 2,
-                                    "score": scores.ravel(), "label": labels.ravel().astype(int)}))
+        frames.append(
+            pd.DataFrame(
+                {
+                    "point_index": indices.ravel() + len(validation["x"]) // 2,
+                    "score": scores.ravel(),
+                    "label": labels.ravel().astype(int),
+                }
+            )
+        )
     if not frames:
         raise ValueError("no synthetic validation scores")
     save_table(pd.concat(frames, ignore_index=True), directory, "synthetic-validation")

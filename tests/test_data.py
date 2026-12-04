@@ -155,8 +155,11 @@ def test_discovery_prefers_valid_profile_and_orders_fallback(tmp_path):
         second,
     ]
 
+
 @pytest.mark.parametrize("workers", [0, 9])
-def test_dataloader_preserves_gap_tail_limits_and_online(prepared, workers, monkeypatch):
+def test_dataloader_preserves_gap_tail_limits_and_online(
+    prepared, workers, monkeypatch
+):
     import torch.utils.data
 
     original = torch.utils.data.DataLoader
@@ -168,8 +171,11 @@ def test_dataloader_preserves_gap_tail_limits_and_online(prepared, workers, monk
 
     monkeypatch.setattr(torch.utils.data, "DataLoader", track)
     split = load_entity(prepared, "machine")["splits"]["test"]
-    data = settings() | {"batch_size": 2, "num_workers": workers,
-                         "limits": {"max_test_windows": 3}}
+    data = settings() | {
+        "batch_size": 2,
+        "num_workers": workers,
+        "limits": {"max_test_windows": 3},
+    }
     batches = list(iter_batches(split, data, phase="offline", seed=6))
     expected = [[0, 1, 2], [1, 2, 3], [4, 5, 6]]
     assert [len(batch["indices"]) for batch in batches] == [2, 1]
@@ -181,14 +187,19 @@ def test_dataloader_preserves_gap_tail_limits_and_online(prepared, workers, monk
             np.testing.assert_array_equal(batch[name], split[name][batch["indices"]])
     stream = list(iter_batches(split, data, phase="online", seed=6))
     assert [b["indices"][0].tolist() for b in stream] == [
-        [0, 1, 2], [1, 2, 3], [4, 5, 6], [5, 6, 7]
+        [0, 1, 2],
+        [1, 2, 3],
+        [4, 5, 6],
+        [5, 6, 7],
     ]
     assert all(len(b["indices"]) == 1 for b in stream)
     assert observed == [workers, workers]
 
 
 @pytest.mark.parametrize("workers", [0, 9])
-def test_dataloader_preserves_seeded_train_shuffle_and_drop(prepared, workers, monkeypatch):
+def test_dataloader_preserves_seeded_train_shuffle_and_drop(
+    prepared, workers, monkeypatch
+):
     import torch.utils.data
 
     original = torch.utils.data.DataLoader
@@ -200,17 +211,27 @@ def test_dataloader_preserves_seeded_train_shuffle_and_drop(prepared, workers, m
 
     monkeypatch.setattr(torch.utils.data, "DataLoader", track)
     split = load_entity(prepared, "machine")["splits"]["train"]
-    data = settings() | {"batch_size": 4, "train_stride": 1,
-                         "shuffle_train": True, "num_workers": workers}
+    data = settings() | {
+        "batch_size": 4,
+        "train_stride": 1,
+        "shuffle_train": True,
+        "num_workers": workers,
+    }
     batches = list(iter_batches(split, data, phase="offline", seed=6))
     expected_starts = [2, 3, 0, 5, 4, 1]
-    assert np.concatenate([b["indices"][:, 0] for b in batches]).tolist() == expected_starts
+    assert (
+        np.concatenate([b["indices"][:, 0] for b in batches]).tolist()
+        == expected_starts
+    )
     assert [len(b["indices"]) for b in batches] == [4, 2]
     assert all(b["segment_ids"].tolist() == [0] * len(b["indices"]) for b in batches)
     assert observed == [workers]
 
+
 @pytest.mark.parametrize("workers, expected", [(0, None), (9, "spawn")])
-def test_dataloader_uses_spawn_for_worker_processes(prepared, workers, expected, monkeypatch):
+def test_dataloader_uses_spawn_for_worker_processes(
+    prepared, workers, expected, monkeypatch
+):
     import torch.utils.data
 
     observed = []
@@ -221,5 +242,9 @@ def test_dataloader_uses_spawn_for_worker_processes(prepared, workers, expected,
 
     monkeypatch.setattr(torch.utils.data, "DataLoader", fake_loader)
     split = load_entity(prepared, "machine")["splits"]["train"]
-    list(iter_batches(split, settings() | {"num_workers": workers}, phase="offline", seed=6))
+    list(
+        iter_batches(
+            split, settings() | {"num_workers": workers}, phase="offline", seed=6
+        )
+    )
     assert observed[0].get("multiprocessing_context") == expected

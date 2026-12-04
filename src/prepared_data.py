@@ -221,7 +221,9 @@ class WindowBatches(torch.utils.data.Dataset):
         self.phase = phase
         starts = list(_window_schedule(split, data_config, phase, seed))
         size = 1 if phase == "online" else data_config["batch_size"]
-        self.batches = [starts[index:index + size] for index in range(0, len(starts), size)]
+        self.batches = [
+            starts[index : index + size] for index in range(0, len(starts), size)
+        ]
         if not self.batches:
             raise ValueError(f"{split['identity']['split']}: no usable windows")
 
@@ -241,7 +243,8 @@ class WindowBatches(torch.utils.data.Dataset):
             if field in self.split:
                 batch[field] = self.split[field][indices]
         protocols.validate_data_output(
-            batch, {**self.split["identity"], "data": self.data_config, "phase": self.phase}
+            batch,
+            {**self.split["identity"], "data": self.data_config, "phase": self.phase},
         )
         return batch
 
@@ -257,13 +260,19 @@ def iter_batches(
     if phase not in {"offline", "online"}:
         raise ValueError(f"unknown phase: {phase}")
     dataset = WindowBatches(split, data_config, phase, seed)
-    workers = data_config.get("num_workers", 0)
+
+    # workers = data_config.get("num_workers", 0)
+    workers = 0  # thử nghiệm với số lượng worker process bằng 0 trước.
+
     loader = torch.utils.data.DataLoader(
         dataset,
         batch_size=None,
         shuffle=False,
         num_workers=workers,
-        multiprocessing_context="spawn" if workers else None,
+        multiprocessing_context="forkserver" if workers else None,
+        # trên các máy Linux, tạo một fork server chuyên để tạo
+        # các data-loader worker process sẽ an toàn hơn
+        # vì tránh copy các state không cần thiết của parent process, như `train.py` chẳng hạn.
         collate_fn=_identity_batch,
         generator=torch.Generator().manual_seed(seed),
         pin_memory=False,

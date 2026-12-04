@@ -56,7 +56,11 @@ def _experiment_name(name):
 
 
 def create_experiment(name: str, *, project_root: Path) -> Path:
-    name = _experiment_name(name)
+    """
+    tạo một thí nghiệm mới.
+    """
+
+    name = _experiment_name(name)  # tên thí nghiệm mới.
     folder = project_root / "configs/experiments"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{name}.yaml"
@@ -359,6 +363,8 @@ def _group_runs(plans):
 def _check_readiness(plans):
     checked = {}
     stages = set()
+
+    # với mỗi run trong kế hoạch.
     for run in plans:
         key = (run["data"]["prepared_root"], run["entity"])
         if key not in checked:
@@ -368,11 +374,15 @@ def _check_readiness(plans):
         if model_stages and run["phase"] == "offline":
             stages.add(sum(stage["epochs"] for stage in model_stages))
         settings = run["data"] | {"limits": run["limits"]}
+
+        # online run không cần dùng đến train split.
         required = (
             ("train", "validation", "test")
             if run["phase"] == "offline"
             else ("validation", "test")
         )
+
+        # với mỗi data split trong run này.
         for split in required:
             next(
                 iter_batches(

@@ -76,7 +76,8 @@ def test_planning_has_no_filesystem_side_effects(experiments, extra_datasets):
     plan = module.plan_experiment(path, project_root=project)
     assert {run["dataset"] for run in plan} == {"smd", *extra_datasets}
     assert {run["phase"] for run in plan if run["dataset"] == "smd"} == {
-        "offline", "online"
+        "offline",
+        "online",
     }
     assert all("run_id" not in cell for cell in plan)
     assert not (project / "outputs").exists()

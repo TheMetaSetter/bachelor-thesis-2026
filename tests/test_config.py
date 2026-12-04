@@ -70,7 +70,11 @@ def test_supplied_offline_epoch_totals():
                 [stage["epochs"] for stage in method["training"]["stages"]],
             )
     assert {method for method, _ in totals.values()} == {
-        "mustard", "redlamp", "candi", "m2n2", "moment"
+        "mustard",
+        "redlamp",
+        "candi",
+        "m2n2",
+        "moment",
     }
     short_profiles = {f"mustard_o{variant}_offline_8_2.yaml" for variant in range(3)}
     assert short_profiles <= totals.keys()
