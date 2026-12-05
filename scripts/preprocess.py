@@ -465,15 +465,11 @@ def prepare_splits(record, profile):
     }
 
 
-def _apply_log_transform(values, scaler_name, entity, split_name):
-    """Apply natural log1p to non-negative features when a log1p scaler is selected."""
+def _apply_log_transform(values, scaler_name):
+    """Apply signed natural log1p when a log1p scaler is selected."""
     if not scaler_name.startswith("log1p_"):
         return values
-    if (values < 0).any():
-        raise ValueError(
-            f"{entity}/{split_name}: log1p scaler requires non-negative features"
-        )
-    return np.log1p(values)
+    return np.sign(values) * np.log1p(np.abs(values))
 
 
 def scale_splits(record, splits, profile):
@@ -491,9 +487,7 @@ def scale_splits(record, splits, profile):
             raise ValueError(
                 f"{record.entity}/{name}: missing or infinite features: {columns}"
             )
-        frame[record.features] = _apply_log_transform(
-            values, profile["scaler"], record.entity, name
-        )
+        frame[record.features] = _apply_log_transform(values, profile["scaler"])
     training = splits["train"][record.features].to_numpy()
     if profile["scaler"].endswith("robust"):
         lower, center, upper = np.quantile(

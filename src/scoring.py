@@ -8,14 +8,12 @@ from . import protocols
 
 
 def _unscale_log1p(values, center, divisor):
-    """Invert affine scaling and log1p back to original feature units."""
+    """Invert affine scaling and signed log1p back to original feature units."""
     if isinstance(values, np.ndarray):
-        c = np.asarray(center)
-        d = np.asarray(divisor)
-        return np.expm1(values * d + c)
-    c = values.new_tensor(center)
-    d = values.new_tensor(divisor)
-    return (values * d + c).expm1()
+        z = values * np.asarray(divisor) + np.asarray(center)
+        return np.sign(z) * np.expm1(np.abs(z))
+    z = values * values.new_tensor(divisor) + values.new_tensor(center)
+    return z.sign() * z.abs().expm1()
 
 
 def reconstruction_scores(x, reconstruction, settings: dict):

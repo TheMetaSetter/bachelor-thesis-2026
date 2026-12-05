@@ -46,16 +46,24 @@ def test_scale_splits_log1p_fits_on_train_and_records_metadata(scaler_name):
     )
 
 
-def test_scale_splits_log1p_rejects_negative_values():
+@pytest.mark.parametrize("scaler_name", ["log1p_robust", "log1p_standard"])
+def test_scale_splits_signed_log1p_handles_negative_zero_and_positive(scaler_name):
     record = SimpleNamespace(entity="machine-1-1", features=["a"])
+    raw_train = np.array([[-3.0], [0.0], [1.0], [7.0]])
+    raw_test = np.array([[-15.0], [0.0], [15.0]])
     splits = {
-        "train": pd.DataFrame({"a": [0.0, 1.0]}),
-        "test": pd.DataFrame({"a": [-0.1, 1.0]}),
+        "train": pd.DataFrame(raw_train, columns=["a"]),
+        "test": pd.DataFrame(raw_test, columns=["a"]),
     }
-    with pytest.raises(ValueError, match="non-negative"):
-        scale_splits(
-            record, splits, {"scaler": "log1p_robust", "missing_values": "error"}
-        )
+    scaler = scale_splits(
+        record, splits, {"scaler": scaler_name, "missing_values": "error"}
+    )
+    u_train = np.sign(raw_train) * np.log1p(np.abs(raw_train))
+    u_test = np.sign(raw_test) * np.log1p(np.abs(raw_test))
+    c = np.asarray(scaler["center"])
+    d = np.asarray(scaler["divisor"])
+    np.testing.assert_allclose(splits["train"][["a"]].to_numpy(), (u_train - c) / d)
+    np.testing.assert_allclose(splits["test"][["a"]].to_numpy(), (u_test - c) / d)
 
 
 def test_load_profile_accepts_log1p_scalers(tmp_path):

@@ -17,18 +17,20 @@ status: decided
 - **Decision:** Use the natural logarithm ($\log_e$) via `np.log1p` (and `np.expm1` when inverting).
 - **Rationale:** Under affine scaling $\tilde{x}_{t,j} = (u_{t,j} - c_j) / d_j$, any constant change-of-base factor $1 / \ln(b)$ cancels out between $u_{t,j}$, $c_j$, and $d_j$. Base $e$ provides built-in `log1p`/`expm1` precision near $0$ without extra constants.
 
-## 3. Scaling Equations
+## 3. Signed Log Transform and Scaling Equations
 
-1. **Element-wise log transform** (applied to `train`, `validation`, and `test` after missing-value handling):
-   - Non-negative features ($x_{t,j} \ge 0$):
-     $$u_{t,j} = \ln(1 + x_{t,j})$$
-   - General signed form (if negative values occur):
-     $$u_{t,j} = \operatorname{sign}(x_{t,j})\,\ln(1 + |x_{t,j}|)$$
+- **Decision:** Always use the general signed form $\operatorname{sign}(x)\,\ln(1 + |x|)$ in `scripts/preprocess.py` instead of rejecting negative values.
+- **Rationale:** Datasets such as IOPS, SWaT, and NASA can contain negative values. The signed form stays strictly monotonic, preserves $0 \mapsto 0$, equals $\ln(1 + x)$ for all $x \ge 0$, and inverts cleanly for `raw_input` scoring.
+
+1. **Element-wise signed log transform** (applied to `train`, `validation`, and `test` after missing-value handling):
+   $$u_{t,j} = \operatorname{sign}(x_{t,j})\,\ln(1 + |x_{t,j}|)$$
 2. **Fit parameters on `train` only** ($U^{\text{train}}_{:,j}$, $N_{\text{train}}$ rows):
    - **Robust:** $c_j = Q_{0.50}(U^{\text{train}}_{:,j})$, $r_j = Q_{0.75}(U^{\text{train}}_{:,j}) - Q_{0.25}(U^{\text{train}}_{:,j})$ (linear interpolation).
    - **Standard:** $c_j = \frac{1}{N_{\text{train}}}\sum_{t=1}^{N_{\text{train}}} u_{t,j}^{\text{train}}$, $r_j = \sqrt{\frac{1}{N_{\text{train}}}\sum_{t=1}^{N_{\text{train}}} (u_{t,j}^{\text{train}} - c_j)^2}$ (`ddof=0`).
 3. **Zero-divisor guard and affine scaling** (all splits):
    $$d_j = \begin{cases} 1, & \text{if } r_j = 0 \\ r_j, & \text{otherwise} \end{cases}, \qquad \tilde{x}_{t,j} = \frac{u_{t,j} - c_j}{d_j}$$
+4. **Inverse transform for `raw_input` scoring** (with $z_{t,j} = d_j \tilde{x}_{t,j} + c_j$):
+   $$x_{t,j} = \operatorname{sign}(z_{t,j})\,\bigl(\exp(|z_{t,j}|) - 1\bigr)$$
 
 ## 4. Open Items and Constraints
 

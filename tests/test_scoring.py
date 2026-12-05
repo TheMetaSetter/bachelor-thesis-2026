@@ -103,10 +103,10 @@ def test_raw_input_scoring_inverts_log1p_for_numpy_and_torch():
 
     center = [0.2, 0.5]
     divisor = [0.4, 0.8]
-    raw_x = np.array([[[0.0, 1.0], [3.0, 7.0]]])
-    raw_r = np.array([[[0.5, 2.0], [1.0, 5.0]]])
-    scaled_x = (np.log1p(raw_x) - center) / divisor
-    scaled_r = (np.log1p(raw_r) - center) / divisor
+    raw_x = np.array([[[-3.0, 0.0], [0.0, 7.0]]])
+    raw_r = np.array([[[-1.0, 2.0], [1.0, -5.0]]])
+    scaled_x = (np.sign(raw_x) * np.log1p(np.abs(raw_x)) - center) / divisor
+    scaled_r = (np.sign(raw_r) * np.log1p(np.abs(raw_r)) - center) / divisor
     settings = {
         "score_space": "raw_input",
         "scaler": {"center": center, "divisor": divisor, "log_transform": "log1p"},
