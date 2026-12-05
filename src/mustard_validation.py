@@ -5,7 +5,7 @@ import torch
 
 from .evaluation_metrics import _uncertainty_value, compute_metrics
 from .offline import _scored_batches
-from .prepared_data import _window_schedule
+from .prepared_data import _window_schedule, create_batch_loader
 
 CORE_METRICS = ("segment_mean_vus_pr", "segment_mean_affiliation_f1", "fpr")
 POINT_VARIANCE = "point_anomaly_score_variance"
@@ -36,16 +36,51 @@ def split_validation(split: dict) -> tuple[dict, dict]:
     return parts[0], parts[1]
 
 
-def _validation_records(method, split, config, options, *, synthetic=None):
-    settings = config["data"] | {"limits": config.get("limits", {})}
-    if (
-        len(split["x"]) == 0
-        or next(_window_schedule(split, settings, "offline", config["seed"]), None)
-        is None
-    ):
+def _has_windows(split: dict, settings: dict, seed: int) -> bool:
+    return (
+        len(split["x"]) > 0
+        and next(_window_schedule(split, settings, "offline", seed), None) is not None
+    )
+
+
+def create_validation_loaders(validation: dict, config: dict) -> tuple:
+    """Create reusable calibration and held-out loaders, or empty tuples when empty."""
+    calibration, held_out = split_validation(assume_normal_validation(validation))
+    settings = config["data"] | {
+        "limits": config.get("limits", {}),
+        "shuffle_train": False,
+    }
+    seed = config["seed"]
+    return (
+        create_batch_loader(
+            calibration, settings, phase="offline", seed=seed, reusable=True
+        )
+        if _has_windows(calibration, settings, seed)
+        else (),
+        create_batch_loader(
+            held_out, settings, phase="offline", seed=seed, reusable=True
+        )
+        if _has_windows(held_out, settings, seed)
+        else (),
+    )
+
+
+def _validation_records(
+    method, split, config, options, *, synthetic=None, batch_loader=None
+):
+    if batch_loader is None:
+        settings = config["data"] | {"limits": config.get("limits", {})}
+        if not _has_windows(split, settings, config["seed"]):
+            return
+    elif len(batch_loader) == 0:
         return
     yield from _scored_batches(
-        method, split, config, synthetic=synthetic, score_options=options
+        method,
+        split,
+        config,
+        synthetic=synthetic,
+        score_options=options,
+        batch_loader=batch_loader,
     )
 
 
@@ -57,7 +92,9 @@ def _score_options(config, space, fields=()):
     }
 
 
-def synthetic_records(method, held_out, config, space, *, uncertainty_fields=()):
+def synthetic_records(
+    method, held_out, config, space, *, uncertainty_fields=(), batch_loader=None
+):
     """Regenerate the same windows and masks for each evaluation."""
     seed = config["seed"]
     recipe = dict(method.config["synthetic"])
@@ -68,6 +105,7 @@ def synthetic_records(method, held_out, config, space, *, uncertainty_fields=())
         config,
         options,
         synthetic=(recipe, torch.Generator().manual_seed(seed)),
+        batch_loader=batch_loader,
     )
 
 
@@ -106,19 +144,31 @@ def _synthetic_metrics(records, settings, threshold):
     return dict.fromkeys(CORE_METRICS) | result["metrics"]
 
 
-def evaluate_epoch(method, validation: dict, config: dict, *, stage: str) -> dict:
+def evaluate_epoch(
+    method,
+    validation: dict,
+    config: dict,
+    *,
+    stage: str,
+    calibration_loader=None,
+    held_out_loader=None,
+) -> dict:
     """Use unsmoothed window scores to measure one completed epoch."""
     calibration, held_out = split_validation(assume_normal_validation(validation))
     settings = config["evaluation"]
     space = "raw_input" if stage == "stage_a" else settings["score_space"]
     options = _score_options(config, space)
     threshold = _epoch_threshold(
-        _validation_records(method, calibration, config, options),
+        _validation_records(
+            method, calibration, config, options, batch_loader=calibration_loader
+        ),
         settings["offline_threshold_quantile"],
     )
     held_out_scores = [
         record["raw_scores"].ravel()
-        for record, _ in _validation_records(method, held_out, config, options)
+        for record, _ in _validation_records(
+            method, held_out, config, options, batch_loader=held_out_loader
+        )
     ]
     count = sum(len(values) for values in held_out_scores)
     held_out_mse = (
@@ -134,7 +184,9 @@ def evaluate_epoch(method, validation: dict, config: dict, *, stage: str) -> dic
                 / count
             )
         reason = None if count else "no_held_out_scores"
-    synthetic = synthetic_records(method, held_out, config, space)
+    synthetic = synthetic_records(
+        method, held_out, config, space, batch_loader=held_out_loader
+    )
     return {
         "score_space": space,
         "threshold": threshold,

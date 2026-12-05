@@ -139,6 +139,8 @@ def load_profile(dataset, profile_path=None):
     if type(profile["sort_timestamps"]) is not bool or profile["scaler"] not in (
         "robust",
         "standard",
+        "log1p_robust",
+        "log1p_standard",
     ):
         raise ValueError("Invalid timestamp sorting or scaler setting")
     for key in ("validation_ratio", "train_ratio", "test_start_ratio"):
@@ -463,6 +465,17 @@ def prepare_splits(record, profile):
     }
 
 
+def _apply_log_transform(values, scaler_name, entity, split_name):
+    """Apply natural log1p to non-negative features when a log1p scaler is selected."""
+    if not scaler_name.startswith("log1p_"):
+        return values
+    if (values < 0).any():
+        raise ValueError(
+            f"{entity}/{split_name}: log1p scaler requires non-negative features"
+        )
+    return np.log1p(values)
+
+
 def scale_splits(record, splits, profile):
     missing_counts = {}
     for name, frame in splits.items():
@@ -478,9 +491,11 @@ def scale_splits(record, splits, profile):
             raise ValueError(
                 f"{record.entity}/{name}: missing or infinite features: {columns}"
             )
-        frame[record.features] = values
+        frame[record.features] = _apply_log_transform(
+            values, profile["scaler"], record.entity, name
+        )
     training = splits["train"][record.features].to_numpy()
-    if profile["scaler"] == "robust":
+    if profile["scaler"].endswith("robust"):
         lower, center, upper = np.quantile(
             training, [0.25, 0.5, 0.75], axis=0, method="linear"
         )
@@ -497,6 +512,7 @@ def scale_splits(record, splits, profile):
             raise ValueError(f"{record.entity}/{name}: scaled values are not finite")
     return {
         "type": profile["scaler"],
+        "log_transform": "log1p" if profile["scaler"].startswith("log1p_") else None,
         "features": record.features,
         "missing_counts_before_fill": missing_counts,
         "center": center.tolist(),

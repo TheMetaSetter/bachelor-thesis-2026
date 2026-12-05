@@ -373,7 +373,7 @@ def _check_readiness(plans):
         model_stages = (run["method"].get("training") or {}).get("stages")
         if model_stages and run["phase"] == "offline":
             stages.add(sum(stage["epochs"] for stage in model_stages))
-        settings = run["data"] | {"limits": run["limits"]}
+        settings = run["data"] | {"limits": run["limits"], "num_workers": 0}
 
         # online run không cần dùng đến train split.
         required = (

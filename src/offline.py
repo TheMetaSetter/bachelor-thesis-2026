@@ -79,12 +79,25 @@ def _restore_best(method, config, directory, fit):
     return checkpoint
 
 
-def _scored_batches(method, split, config, *, synthetic=None, score_options=None):
+def _scored_batches(
+    method,
+    split,
+    config,
+    *,
+    synthetic=None,
+    score_options=None,
+    batch_loader=None,
+):
     settings = config["data"] | {
         "limits": config.get("limits", {}),
         "shuffle_train": False,
     }
-    for batch in iter_batches(split, settings, phase="offline", seed=config["seed"]):
+    batches = (
+        iter_batches(split, settings, phase="offline", seed=config["seed"])
+        if batch_loader is None
+        else batch_loader
+    )
+    for batch in batches:
         method_batch = {key: value for key, value in batch.items() if key != "labels"}
         mask = None
         if synthetic is not None:
@@ -368,43 +381,62 @@ def _execute_offline(config, snapshot, identity, progress):
     for name, split in splits.items():
         splits[name] = split | {"segments": _segments(split, config["data"])}
     fit_options = {}
-    if (config["evaluation"] or {}).get("offline_monitor") == "held_out_fpr":
-        from .mustard_validation import evaluate_epoch
+    calibration_loader, held_out_loader = None, None
+    if (config["evaluation"] or {}).get(
+        "offline_monitor"
+    ) == "held_out_fpr" and "fit" not in state:
+        from .mustard_validation import create_validation_loaders, evaluate_epoch
+
+        calibration_loader, held_out_loader = create_validation_loaders(
+            splits["validation"], config
+        )
 
         def monitor_epoch(current, *, stage):
-            return evaluate_epoch(current, splits["validation"], config, stage=stage)
+            return evaluate_epoch(
+                current,
+                splits["validation"],
+                config,
+                stage=stage,
+                calibration_loader=calibration_loader,
+                held_out_loader=held_out_loader,
+            )
 
         fit_options["monitor_epoch"] = monitor_epoch
-    if "fit" not in state:
-        if progress is not None:
-            progress(stage="fit", unit="step", completed=0, total=1, stats=None)
-            _publish_epoch(progress, config, state["method_state"])
-        fit = (
-            None
-            if config["method_name"] == "moment" and config["variant"] == "zero_shot"
-            else method.fit(
-                splits["train"],
-                splits["validation"],
-                checkpoint_dir=directory,
-                resume=state["method_state"],
-                on_checkpoint=commit_fit,
-                **fit_options,
+    try:
+        if "fit" not in state:
+            if progress is not None:
+                progress(stage="fit", unit="step", completed=0, total=1, stats=None)
+                _publish_epoch(progress, config, state["method_state"])
+            fit = (
+                None
+                if config["method_name"] == "moment"
+                and config["variant"] == "zero_shot"
+                else method.fit(
+                    splits["train"],
+                    splits["validation"],
+                    checkpoint_dir=directory,
+                    resume=state["method_state"],
+                    on_checkpoint=commit_fit,
+                    **fit_options,
+                )
             )
-        )
-        checkpoint = _restore_best(method, config, directory, fit)
-        references = _fit_references(fit or {})
-        commit(
-            fit=fit,
-            role_references=references | {"selected": checkpoint},
-            method_state=None,
-        )
-        _prune_candidates(directory, references.values())
-        if progress is not None and not any(
-            stage.get("epochs") for stage in (fit or {}).get("stages", ())
-        ):
-            progress(stage="fit", unit="step", completed=1, total=1, stats=None)
-    else:
-        checkpoint = _restore_best(method, config, directory, state["fit"])
+            checkpoint = _restore_best(method, config, directory, fit)
+            references = _fit_references(fit or {})
+            commit(
+                fit=fit,
+                role_references=references | {"selected": checkpoint},
+                method_state=None,
+            )
+            _prune_candidates(directory, references.values())
+            if progress is not None and not any(
+                stage.get("epochs") for stage in (fit or {}).get("stages", ())
+            ):
+                progress(stage="fit", unit="step", completed=1, total=1, stats=None)
+        else:
+            checkpoint = _restore_best(method, config, directory, state["fit"])
+    finally:
+        calibration_loader = None
+        held_out_loader = None
     if config["evaluation"] is not None:
         if progress is not None:
             progress(stage="evaluate", unit="step", completed=0, total=1, stats=None)

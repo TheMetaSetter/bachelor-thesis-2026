@@ -318,3 +318,62 @@ def test_remote_flags_on_run_and_resume(experiments, monkeypatch, smoke, enabled
         if active
         else []
     )
+
+
+def test_check_readiness_uses_zero_workers_and_rejects_empty_split(
+    experiments, monkeypatch
+):
+    import numpy as np
+
+    module, _ = experiments
+    seen_workers = []
+    splits = {
+        name: {
+            "x": np.zeros((10, 2), dtype="float32"),
+            "identity": {
+                "dataset": "smd",
+                "entity": "m1",
+                "split": name,
+                "features": ["a", "b"],
+            },
+        }
+        for name in ("train", "validation", "test")
+    }
+    monkeypatch.setattr(module, "load_entity", lambda *_: {"splits": splits})
+    original_iter_batches = module.iter_batches
+
+    def wrapped_iter_batches(split, data_config, *, phase, seed):
+        seen_workers.append(data_config.get("num_workers"))
+        return original_iter_batches(split, data_config, phase=phase, seed=seed)
+
+    monkeypatch.setattr(module, "iter_batches", wrapped_iter_batches)
+    run = {
+        "phase": "offline",
+        "entity": "m1",
+        "seed": 6,
+        "limits": {},
+        "method": {},
+        "data": {
+            "prepared_root": "unused",
+            "window_size": 4,
+            "batch_size": 2,
+            "train_stride": 1,
+            "validation_stride": 1,
+            "test_stride": 1,
+            "num_workers": 9,
+            "shuffle_train": False,
+            "tail_policy": {
+                "train": "drop",
+                "validation": "end_align",
+                "test": "end_align",
+            },
+            "gap_policy": "preserve_source_rows",
+            "expected_interval_seconds": None,
+        },
+    }
+    module._check_readiness([run])
+    assert seen_workers == [0, 0, 0]
+
+    splits["validation"]["x"] = np.zeros((2, 2), dtype="float32")
+    with pytest.raises(ValueError, match="no usable windows"):
+        module._check_readiness([run])

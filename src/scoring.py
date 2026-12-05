@@ -7,6 +7,17 @@ import numpy as np
 from . import protocols
 
 
+def _unscale_log1p(values, center, divisor):
+    """Invert affine scaling and log1p back to original feature units."""
+    if isinstance(values, np.ndarray):
+        c = np.asarray(center)
+        d = np.asarray(divisor)
+        return np.expm1(values * d + c)
+    c = values.new_tensor(center)
+    d = values.new_tensor(divisor)
+    return (values * d + c).expm1()
+
+
 def reconstruction_scores(x, reconstruction, settings: dict):
     """Reduce feature error, then reduce stochastic samples if present."""
     shape = tuple(x.shape)
@@ -23,22 +34,33 @@ def reconstruction_scores(x, reconstruction, settings: dict):
     elif tuple(reconstruction.shape) != shape:
         raise ValueError("reconstruction shape does not match the input")
     space = settings["score_space"]
-
-    residual = reconstruction - x
-
     if space == "raw_input":
-        divisor = settings["scaler"]["divisor"]
+        scaler = settings["scaler"]
+        divisor = scaler["divisor"]
         if np.shape(divisor) != (shape[-1],) or not np.all(np.asarray(divisor) > 0):
             raise ValueError(
                 "raw input scoring requires a positive divisor for each feature"
             )
-        if isinstance(residual, np.ndarray):
-            divisor = np.asarray(divisor)
+        if scaler.get("log_transform") == "log1p":
+            center = scaler["center"]
+            if np.shape(center) != (shape[-1],) or not np.isfinite(center).all():
+                raise ValueError(
+                    "raw input log1p scoring requires finite feature centers"
+                )
+            residual = _unscale_log1p(reconstruction, center, divisor) - _unscale_log1p(
+                x, center, divisor
+            )
         else:
-            divisor = residual.new_tensor(divisor)
-        # The saved affine center cancels in the reconstruction difference.
-        residual = residual * divisor
-    elif space not in {"normalized_input", "latent"}:
+            d = (
+                np.asarray(divisor)
+                if isinstance(x, np.ndarray)
+                else x.new_tensor(divisor)
+            )
+            # The saved affine center cancels in the reconstruction difference.
+            residual = (reconstruction - x) * d
+    elif space in {"normalized_input", "latent"}:
+        residual = reconstruction - x
+    else:
         raise ValueError(f"unsupported reconstruction score space: {space}")
 
     error = (residual**2).mean(-1)

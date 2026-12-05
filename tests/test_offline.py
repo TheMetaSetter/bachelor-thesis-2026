@@ -385,14 +385,16 @@ def test_monitored_checkpoint_resume_matches_uninterrupted_run(offline, monkeypa
     original = Mustard._epoch
     remaining = None
 
-    def epoch(method, split, settings, *, fitting):
+    def epoch(method, split, settings, *, fitting, batch_loader=None):
         nonlocal remaining
         if fitting and remaining is not None:
             if remaining == 0:
                 remaining = None
                 raise KeyboardInterrupt
             remaining -= 1
-        return original(method, split, settings, fitting=fitting)
+        return original(
+            method, split, settings, fitting=fitting, batch_loader=batch_loader
+        )
 
     monkeypatch.setattr(Mustard, "_epoch", epoch)
     first = allocate_run(config, project_root=config["project_root"])
@@ -536,3 +538,86 @@ def test_progress_uses_fit_and_evaluate_milestones_without_epochs(offline):
         ("evaluate", 0),
         ("evaluate", 1),
     ]
+
+
+def test_reused_validation_loaders_match_one_shot_baseline(offline):
+    from src.config import create_method, load_yaml
+    from src.mustard_validation import (
+        assume_normal_validation,
+        create_validation_loaders,
+        evaluate_epoch,
+        split_validation,
+        synthetic_records,
+    )
+
+    module, config, _ = offline
+    root = Path(__file__).resolve().parents[1] / "configs"
+    entity = module.load_entity()
+    split = entity["splits"]["validation"]
+    split["x"] = np.random.default_rng(11).normal(size=(96, 1))
+    split["labels"] = np.zeros(96)
+    config["data"].update(
+        window_size=12, validation_stride=12, batch_size=2, num_workers=2
+    )
+    config["prepared_identity"]["window_size"] = 12
+    config.update(
+        method=load_yaml(root / "method_profiles/mustard_o0_offline.yaml"),
+        encoder={
+            "input_features": 1,
+            "hidden_channels": 2,
+            "output_dim": 2,
+            "kernel_size": 1,
+            "num_layers": 2,
+            "dropout": 0.0,
+        },
+        synthetic=load_yaml(
+            root / "data_profiles/synthetic_profiles/redlamp_legacy.yaml"
+        ),
+    )
+    config["evaluation"].update(
+        offline_monitor="held_out_fpr", vus_max_buffer_size=2, vus_num_thresholds=8
+    )
+    method = create_method(config | {"scaler": entity["scaler"]})
+    method._initialize_from_training(split)
+    calibration_loader, held_out_loader = create_validation_loaders(split, config)
+    try:
+        for stage in ("stage_a", "stage_b"):
+            expected = evaluate_epoch(method, split, config, stage=stage)
+            actual = evaluate_epoch(
+                method,
+                split,
+                config,
+                stage=stage,
+                calibration_loader=calibration_loader,
+                held_out_loader=held_out_loader,
+            )
+            assert actual == expected
+        _, held_out = split_validation(assume_normal_validation(split))
+        exp_synth = list(synthetic_records(method, held_out, config, "latent"))
+        act_synth = list(
+            synthetic_records(
+                method, held_out, config, "latent", batch_loader=held_out_loader
+            )
+        )
+        assert len(act_synth) == len(exp_synth) > 0
+        for (exp_rec, exp_mask), (act_rec, act_mask) in zip(
+            exp_synth, act_synth, strict=True
+        ):
+            np.testing.assert_array_equal(act_rec["raw_scores"], exp_rec["raw_scores"])
+            np.testing.assert_array_equal(act_mask, exp_mask)
+    finally:
+        calibration_loader = None
+        held_out_loader = None
+
+    # Empty-window validation halves remain valid and match one-shot behavior.
+    tiny = split | {"x": split["x"][:8], "labels": split["labels"][:8]}
+    empty_cal, empty_held = create_validation_loaders(tiny, config)
+    assert empty_cal == () and empty_held == ()
+    assert evaluate_epoch(
+        method,
+        tiny,
+        config,
+        stage="stage_a",
+        calibration_loader=empty_cal,
+        held_out_loader=empty_held,
+    ) == evaluate_epoch(method, tiny, config, stage="stage_a")

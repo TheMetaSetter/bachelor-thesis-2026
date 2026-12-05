@@ -285,10 +285,13 @@ def test_epoch_loss_terms_use_their_own_window_count(monkeypatch):
 
 @pytest.mark.parametrize("values", [[None, 0.04, 0.04, 0.02], [None] * 4])
 def test_selects_only_strictly_better_defined_fpr(tmp_path, monkeypatch, values):
+    from src.methods.mustard import model as mustard_model
+
     config = configuration("O0")
     stage_a = config["method"]["training"]["stages"][0]
     config["method"]["training"]["stages"] = [stage_a | {"epochs": 4}]
     method = Mustard(config)
+    monkeypatch.setattr(mustard_model, "create_batch_loader", lambda *a, **k: [])
     monkeypatch.setattr(method, "_epoch", lambda *_, **__: {"total_loss": 1.0})
     snapshots = []
     fpr = iter(values)
@@ -482,3 +485,157 @@ def test_verification_reuses_one_host_signature_copy(monkeypatch):
         assert device_signatures is signatures
         assert anomalies is known
         assert mask.tolist() == [[True, False, True]]
+
+
+def test_fit_reuses_loader_across_epochs(tmp_path, monkeypatch):
+    from src.methods.mustard import model as mustard_model
+
+    method = Mustard(configuration("O0"))
+    train, validation = {"name": "train"}, {"name": "validation"}
+    loaders = {"train": [1, 2, 3], "validation": [4, 5]}
+    seen = []
+    monkeypatch.setattr(
+        mustard_model,
+        "create_batch_loader",
+        lambda split, *a, **k: loaders[split["name"]],
+    )
+    monkeypatch.setattr(
+        method,
+        "_epoch",
+        lambda split, settings, **kwargs: seen.append(
+            (split["name"], kwargs["batch_loader"], list(kwargs["batch_loader"]))
+        )
+        or {"total_loss": 0.0},
+    )
+
+    def run(method, stages, **kwargs):
+        kwargs["run_epoch"]({}, 0)
+        kwargs["run_epoch"]({}, 1)
+        return {}
+
+    monkeypatch.setattr(mustard_model, "fit_neural_stages", run)
+    method.fit(train, validation, checkpoint_dir=tmp_path)
+    assert [item[0] for item in seen] == ["train", "validation", "train", "validation"]
+    assert seen[0][1] is seen[2][1] is loaders["train"]
+    assert seen[1][1] is seen[3][1] is loaders["validation"]
+    assert seen[0][2] == seen[2][2] == [1, 2, 3]
+    assert seen[1][2] == seen[3][2] == [4, 5]
+
+
+def _small_mustard_config(variant="O2", *, num_workers=0):
+    cfg = configuration(variant)
+    cfg["synthetic"] = load_yaml(
+        ROOT / "configs/data_profiles/synthetic_profiles/redlamp_legacy.yaml"
+    )
+    cfg["data"] = {
+        "window_size": 4,
+        "batch_size": 2,
+        "train_stride": 2,
+        "validation_stride": 2,
+        "num_workers": num_workers,
+        "shuffle_train": True,
+        "tail_policy": {"train": "drop", "validation": "end_align"},
+        "gap_policy": "preserve_source_rows",
+        "expected_interval_seconds": None,
+    }
+    cfg["encoder"]["window_size"] = 4
+    for stage in cfg["method"]["training"]["stages"]:
+        stage["epochs"] = 2
+    cfg["method"]["parameters"]["memory"]["initialization_batches"] = 1
+    return cfg
+
+
+def _small_split(name, rows=12, features=2, seed=6):
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    return {
+        "x": rng.normal(size=(rows, features)).astype("float32"),
+        "identity": {
+            "dataset": "smd",
+            "entity": "m1",
+            "split": name,
+            "features": ["x", "y"],
+        },
+    }
+
+
+def test_stage_b_initializes_from_reused_loader_after_early_stop():
+    from itertools import islice
+    from src.prepared_data import create_batch_loader
+
+    cfg = _small_mustard_config("O2", num_workers=2)
+    split = _small_split("train", rows=14)
+    data = cfg["data"] | {"limits": {}}
+    loader = create_batch_loader(
+        split, data, phase="offline", seed=cfg["seed"], reusable=True
+    )
+    try:
+        # Simulate an early-ended train pass before stage-B initialization.
+        early = list(islice(iter(loader), 1))
+        assert len(early) == 1
+        reused = Mustard(cfg)
+        baseline = Mustard(cfg)
+        baseline.load_state_dict(reused.state_dict())
+        reused._initialize_from_training(split, loader)
+        baseline._initialize_from_training(split)
+        torch.testing.assert_close(
+            reused.memory["continuous"], baseline.memory["continuous"]
+        )
+        torch.testing.assert_close(
+            reused.memory["discrete"], baseline.memory["discrete"]
+        )
+        # Confirm a full pass after early-ended stage-B init still yields all batches.
+        full_reused = [batch["x"] for batch in loader]
+        full_fresh = [
+            batch["x"]
+            for batch in create_batch_loader(
+                split, data, phase="offline", seed=cfg["seed"]
+            )
+        ]
+        assert len(full_reused) == len(full_fresh) > 1
+        for a, b in zip(full_reused, full_fresh, strict=True):
+            assert (a == b).all()
+    finally:
+        loader = None
+
+
+def test_fit_resume_matches_uninterrupted_with_reused_loaders(tmp_path):
+    cfg = _small_mustard_config("O2", num_workers=2)
+    train = _small_split("train", rows=14, seed=6)
+    validation = _small_split("validation", rows=10, seed=7)
+    full_dir = tmp_path / "full"
+    resumed_dir = tmp_path / "resumed"
+    torch.manual_seed(cfg["seed"])
+    expected = Mustard(cfg).fit(train, validation, checkpoint_dir=full_dir)
+
+    saved_resume = {}
+    torch.manual_seed(cfg["seed"])
+    interrupted = Mustard(cfg)
+
+    def capture_and_interrupt(snapshot):
+        saved_resume["snapshot"] = snapshot
+        saved_resume["rng"] = torch.get_rng_state()
+        if snapshot["stage"] == "stage_a" and snapshot["next_epoch"] == 1:
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        interrupted.fit(
+            train,
+            validation,
+            checkpoint_dir=resumed_dir,
+            on_checkpoint=capture_and_interrupt,
+        )
+    torch.manual_seed(cfg["seed"])
+    actual_model = Mustard(cfg)
+    torch.set_rng_state(saved_resume["rng"])
+    actual = actual_model.fit(
+        train,
+        validation,
+        checkpoint_dir=resumed_dir,
+        resume=saved_resume["snapshot"],
+    )
+    for exp_stage, act_stage in zip(expected["stages"], actual["stages"], strict=True):
+        assert exp_stage["epochs"] == act_stage["epochs"]
+    assert Path(expected["selected_checkpoint"]).exists()
+    assert Path(actual["selected_checkpoint"]).exists()

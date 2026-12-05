@@ -253,36 +253,38 @@ def _identity_batch(batch):
     return batch
 
 
-def iter_batches(
-    split: dict, data_config: dict, *, phase: str, seed: int
-) -> Iterator[dict]:
-    """Yield ordered CPU batches and keep original split positions."""
+def create_batch_loader(
+    split: dict, data_config: dict, *, phase: str, seed: int, reusable: bool = False
+):
+    """Create a CPU batch loader for one split and window schedule."""
     if phase not in {"offline", "online"}:
         raise ValueError(f"unknown phase: {phase}")
     dataset = WindowBatches(split, data_config, phase, seed)
-
-    # workers = data_config.get("num_workers", 0)
-    workers = 0  # thử nghiệm với số lượng worker process bằng 0 trước.
-
+    workers = data_config.get("num_workers", 0)
     loader = torch.utils.data.DataLoader(
         dataset,
         batch_size=None,
         shuffle=False,
         num_workers=workers,
         multiprocessing_context="forkserver" if workers else None,
-        # trên các máy Linux, tạo một fork server chuyên để tạo
-        # các data-loader worker process sẽ an toàn hơn
-        # vì tránh copy các state không cần thiết của parent process, như `train.py` chẳng hạn.
         collate_fn=_identity_batch,
         generator=torch.Generator().manual_seed(seed),
         pin_memory=False,
-        persistent_workers=False,
+        persistent_workers=reusable and workers > 0,
         prefetch_factor=1 if workers else None,
     )
     if workers:
         print(
-            f"Starting {workers} DataLoader workers with spawn "
-            f"(phase={phase}, split={split['identity']['split']})",
+            f"Configured DataLoader with {workers} workers and forkserver "
+            f"(phase={phase}, split={split['identity']['split']}); "
+            "workers start when iteration begins",
             flush=True,
         )
-    yield from loader
+    return loader
+
+
+def iter_batches(
+    split: dict, data_config: dict, *, phase: str, seed: int
+) -> Iterator[dict]:
+    """Yield ordered CPU batches and keep original split positions."""
+    yield from create_batch_loader(split, data_config, phase=phase, seed=seed)

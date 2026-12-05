@@ -96,3 +96,32 @@ def test_online_score_state_is_read_only_and_finalized_indices_stay_fixed():
     assert 3 not in next_state["pending"]
     with pytest.raises(ValueError, match="order"):
         score_batch(record, None, settings, state=next_state)
+
+
+def test_raw_input_scoring_inverts_log1p_for_numpy_and_torch():
+    import torch
+
+    center = [0.2, 0.5]
+    divisor = [0.4, 0.8]
+    raw_x = np.array([[[0.0, 1.0], [3.0, 7.0]]])
+    raw_r = np.array([[[0.5, 2.0], [1.0, 5.0]]])
+    scaled_x = (np.log1p(raw_x) - center) / divisor
+    scaled_r = (np.log1p(raw_r) - center) / divisor
+    settings = {
+        "score_space": "raw_input",
+        "scaler": {"center": center, "divisor": divisor, "log_transform": "log1p"},
+    }
+    expected = ((raw_r - raw_x) ** 2).mean(-1)
+    np.testing.assert_allclose(
+        reconstruction_scores(scaled_x, scaled_r, settings), expected
+    )
+
+    samples = (
+        torch.tensor(scaled_r, dtype=torch.float64).unsqueeze(1).repeat(1, 2, 1, 1)
+    )
+    actual_torch = reconstruction_scores(
+        torch.tensor(scaled_x, dtype=torch.float64), samples, settings
+    )
+    torch.testing.assert_close(
+        actual_torch, torch.tensor(expected, dtype=torch.float64)
+    )

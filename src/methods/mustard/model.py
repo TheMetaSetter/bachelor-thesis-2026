@@ -21,7 +21,7 @@ from ...method_runtime import (
     to_device_tensor,
     weighted_loss_total,
 )
-from ...prepared_data import iter_batches
+from ...prepared_data import create_batch_loader, iter_batches
 from ..augmentation import augment
 from .losses import compute_loss
 from .online_update import update_window
@@ -315,11 +315,11 @@ class Mustard:
         return clean, altered, labels
 
     @torch.no_grad()
-    def _initialize_from_training(self, train: dict) -> None:
+    def _initialize_from_training(self, train: dict, batches=None) -> None:
         features, labels, masks = [], [], []
         self.encoder.eval()
         for batch in islice(
-            self._batches(train),
+            self._batches(train) if batches is None else iter(batches),
             self.source_parameters["memory"]["initialization_batches"],
         ):
             _, altered, supervision = self._augment(
@@ -362,7 +362,9 @@ class Mustard:
                 self.optimizer.step()
         return losses
 
-    def _epoch(self, split: dict, settings: dict, *, fitting: bool) -> dict:
+    def _epoch(
+        self, split: dict, settings: dict, *, fitting: bool, batch_loader=None
+    ) -> dict:
         self.network.train(fitting)
         if self.stage == "stage_b":
             self.encoder.eval()
@@ -373,7 +375,7 @@ class Mustard:
         count, batches, unavailable = 0, 0, 0
         collected = defaultdict(list)
         term_counts = defaultdict(int)
-        for batch in self._batches(split):
+        for batch in self._batches(split) if batch_loader is None else batch_loader:
             clean, altered, targets = self._augment(batch, rng, offset)
             offset = targets["class_rotation_offset"]
             losses = self._batch_loss(clean, altered, targets, settings, fitting)
@@ -423,24 +425,44 @@ class Mustard:
             "shape": self.shape,
             "prepared_identity": self.config["prepared_identity"],
         }
-        result = fit_neural_stages(
-            self,
-            self.config["method"]["training"]["stages"],
-            checkpoint_dir=checkpoint_dir,
-            identity=identity,
-            run_epoch=lambda definition, _: {
-                "epoch": _ + 1,
-                "train": self._epoch(train, definition, fitting=True),
-                "validation": self._epoch(validation, definition, fitting=False),
-            },
-            resume=resume,
-            on_checkpoint=on_checkpoint,
-            on_stage_start=lambda stage: (
-                self._set_stage(stage),
-                self._initialize_from_training(train) if stage == "stage_b" else None,
-            ),
-            monitor_epoch=monitor_epoch,
-            save_best_per_epoch=True,
+        data = self.config["data"] | {"limits": self.config.get("limits", {})}
+        train_loader = create_batch_loader(
+            train, data, phase="offline", seed=self.config["seed"], reusable=True
         )
+        validation_loader = create_batch_loader(
+            validation, data, phase="offline", seed=self.config["seed"], reusable=True
+        )
+        try:
+            result = fit_neural_stages(
+                self,
+                self.config["method"]["training"]["stages"],
+                checkpoint_dir=checkpoint_dir,
+                identity=identity,
+                run_epoch=lambda definition, _: {
+                    "epoch": _ + 1,
+                    "train": self._epoch(
+                        train, definition, fitting=True, batch_loader=train_loader
+                    ),
+                    "validation": self._epoch(
+                        validation,
+                        definition,
+                        fitting=False,
+                        batch_loader=validation_loader,
+                    ),
+                },
+                resume=resume,
+                on_checkpoint=on_checkpoint,
+                on_stage_start=lambda stage: (
+                    self._set_stage(stage),
+                    self._initialize_from_training(train, train_loader)
+                    if stage == "stage_b"
+                    else None,
+                ),
+                monitor_epoch=monitor_epoch,
+                save_best_per_epoch=True,
+            )
+        finally:
+            train_loader = None
+            validation_loader = None
         self.network.eval()
         return result

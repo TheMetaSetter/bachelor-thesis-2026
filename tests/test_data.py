@@ -6,7 +6,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from src.prepared_data import iter_batches, load_entity
+from src.prepared_data import create_batch_loader, iter_batches, load_entity
 
 
 @pytest.fixture
@@ -228,8 +228,8 @@ def test_dataloader_preserves_seeded_train_shuffle_and_drop(
     assert observed == [workers]
 
 
-@pytest.mark.parametrize("workers, expected", [(0, None), (9, "spawn")])
-def test_dataloader_uses_spawn_for_worker_processes(
+@pytest.mark.parametrize("workers, expected", [(0, None), (9, "forkserver")])
+def test_dataloader_uses_forkserver_for_worker_processes(
     prepared, workers, expected, monkeypatch
 ):
     import torch.utils.data
@@ -248,3 +248,18 @@ def test_dataloader_uses_spawn_for_worker_processes(
         )
     )
     assert observed[0].get("multiprocessing_context") == expected
+
+
+@pytest.mark.parametrize("workers", [0, 2])
+def test_reusable_loader_repeats_batches(prepared, workers):
+    split = load_entity(prepared, "machine")["splits"]["train"]
+    data = settings() | {"num_workers": workers, "train_stride": 1}
+    loader = create_batch_loader(split, data, phase="offline", seed=6, reusable=True)
+    first = list(loader)
+    second = list(loader)
+    assert len(first) == len(second)
+    for left, right in zip(first, second, strict=True):
+        for field in ("x", "indices", "segment_ids", "labels"):
+            np.testing.assert_array_equal(left[field], right[field])
+        assert left["identity"] == right["identity"]
+    assert loader.persistent_workers is (workers > 0)
